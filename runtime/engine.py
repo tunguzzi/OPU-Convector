@@ -530,8 +530,15 @@ def jobs(sources, opt, mode):
                 yield result_name(src.path.stem, local), [src]
 
 
-def export(sources, opt, mode, dest, folder):
+def export(sources, opt, mode, dest, folder, report=False, retry=None):
     plan = list(jobs(sources, opt, mode))
+    # A retry keeps the original job sequence, including page numbers and prefixes.
+    # Names are unsuitable identifiers: several inputs may share the same stem.
+    if retry is not None:
+        if not report or not retry or min(retry)<0 or max(retry)>=len(plan):
+            raise ValueError('Недействительный список повторной обработки.')
+        global _total
+        _total=sum(len(s.pages) for j in retry for s in plan[j][1])
     if mode == "split":
         opt = Options("PDF", "auto", 0, 0, "fit", 0)
     root = dest if folder else dest.parent
@@ -553,9 +560,13 @@ def export(sources, opt, mode, dest, folder):
             tmp = Path(staging)/f"{len(tasks)}.{ext}"
             tasks.append((tmp,target))
             return tmp
-        failed = []
-        for name,group in plan:
+        failed, retry_ids, written = [], [], []
+        for job_index,(name,group) in enumerate(plan):
+            if retry is not None and job_index not in retry:
+                continue
             first = len(tasks)
+            source=group[0]
+            caption=source.path.name+'  ·  стр. '+','.join(str(v+1) for v in source.pages)
             try:
                 # Merge consumes global roll positions. Each artwork keeps its own settings.
                 local=opt if mode=="merge" else (group[0].settings or opt)
@@ -586,7 +597,11 @@ def export(sources, opt, mode, dest, folder):
                     tmp.unlink(missing_ok=True)
                     reserved.discard(str(target).casefold())
                 del tasks[first:]
-                failed.append(f'{name} — '+(' '.join(str(error).splitlines()) or type(error).__name__))
+                failed.append((caption if report else name)+' — '+(' '.join(str(error).splitlines()) or type(error).__name__))
+                retry_ids.append(str(job_index))
+            finally:
+                if report:
+                    written.extend(caption+'   →   '+target.name for _,target in tasks[first:])
         checkpoint()
         moved = []
         try:
@@ -602,6 +617,8 @@ def export(sources, opt, mode, dest, folder):
             for path in moved:
                 path.unlink(missing_ok=True)
             raise
+    if report:
+        return [str(len(tasks)), "\n".join(failed), "\n".join(written), ','.join(retry_ids)]
     return [str(len(tasks)), "\n".join(failed)] if failed else [str(len(tasks))]
 
 
@@ -640,7 +657,7 @@ def cached_preview(fields, stamps):
     return production.report('preview',[Source.parse(item) for item in fields[2:]],Options.parse(fields[1]))
 
 
-def import_one(path,member=True):
+def import_one(path,member=True,identify=None):
     import officeimport
     with path.open('rb') as f:header=f.read(16)
     kind=officeimport.detect(path,header)
@@ -648,10 +665,48 @@ def import_one(path,member=True):
         return officeimport.render(path,kind,info,member)
     if not member:
         if header.startswith((b"PK\x03\x04", b"PK\x05\x06", b"7z\xbc\xaf\x27\x1c")):
-            return archives.import_packed(path,import_one,header.startswith(b"7z"))
+            return archives.import_packed(path,identify or import_one,header.startswith(b"7z"))
         if header.startswith(archives.SIGNATURE):
-            return archives.read(path,import_one)
+            return archives.read(path,identify or import_one)
     return [str(path), *info(path)]
+
+
+def retry_members(path, members):
+    """Re-open only the failed member slots. Containers can contain duplicate names."""
+    import shutil
+    requested=set(members)
+    if not requested or not all(item.partition('|')[0].isdecimal() and item.partition('|')[2] for item in requested):
+        raise ValueError('Проверьте список файлов архива.')
+    def selected(file):
+        if file.parent.name+'|'+file.name in requested:
+            return import_one(file)
+        # Solid archives require decoding preceding bytes. Never import those
+        # files again or leave an additional copy in the temporary directory.
+        file.unlink(missing_ok=True)
+        return [str(file),'SKIP','','','','']
+    flat=import_one(path,False,selected)
+    result=[]
+    roots=set()
+    for pos in range(0,len(flat),6):
+        file=Path(flat[pos])
+        root=file.parent.parent
+        if root.parent!=archives.ROOT or not root.name.startswith('imports-'):
+            raise ValueError('Формат изменился. Откройте архив заново.')
+        roots.add(root)
+        label=flat[pos+5]
+        name=label.split('|',3)[1] if label.startswith('@') else file.name
+        key=file.parent.name+'|'+name
+        if key in requested and flat[pos+1]!='SKIP':
+            requested.remove(key)
+            result.extend(flat[pos:pos+6])
+    if requested:
+        for root in roots:
+            shutil.rmtree(root,ignore_errors=True)
+        raise ValueError('Состав или порядок файлов архива изменился. Добавьте исправленные макеты отдельно.')
+    if not any(k!='ERROR' for k in result[1::6]):
+        for root in roots:
+            shutil.rmtree(root,ignore_errors=True)
+    return result
 
 def handle(fields):
     global _active, _done, _total
@@ -664,7 +719,17 @@ def handle(fields):
     if action == "info":
         if (ROOT / 'cancel.job').exists(): raise InterruptedError('Операция отменена')
         path = Path(unpack(fields[1]))
+        if len(fields)>2:
+            return retry_members(path,[unpack(m) for m in fields[2:]])
         return import_one(path,False)
+    if action=='ink':
+        import ink
+        return ink.handle(fields)
+    if action=='studio':
+        import studio
+        _active=True
+        _total=0
+        return studio.handle(fields)
     options = Options.parse(fields[1])
     if action=='preview' and options.cfg and len(fields)<80 and sum(map(len,fields))<120000:
         stamps=[]
@@ -685,8 +750,10 @@ def handle(fields):
         return archive(Source.parse(fields[4]), options, fields[2]=="split", Path(unpack(fields[3])))
     if action == "preview":
         return preview(Source.parse(fields[2]), options)
+    target,_,indices=fields[4].partition(':')
     return export([Source.parse(item) for item in fields[5:]], options, fields[2],
-                  Path(unpack(fields[3])), fields[4]=="folder")
+                  Path(unpack(fields[3])), target in ('folder','folder-report'),
+                  target=='folder-report',set(map(int,indices.split(','))) if indices else None)
 
 
 if __name__ == "__main__":

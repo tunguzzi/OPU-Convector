@@ -16,6 +16,7 @@ internal sealed partial class WorkspaceView
     {
         cardsPending = true;
         levels.Remove("liftCards");
+        advancing.Remove("liftCards");
     }
 
     internal void DisposeCards()
@@ -79,11 +80,9 @@ internal sealed partial class WorkspaceView
             cardStart = clock;
             cardsPending = false;
         }
-        int elapsed = unchecked(clock - cardStart);
-        float u = elapsed < 0 ? 1 : Math.Min(1, elapsed / 530f);
-        if (u < 1) Animating = true;
+        float u=Phase(cardStart,0,610);
         float rest = 1-u;
-        float fan = 1 + rest*rest*(1.3f - 2.3f*rest);
+        float fan = 1 + rest*rest*(1.9f - 2.9f*rest);
         float lift = Transition("liftCards", Dragging || Hover=="add" || Hover=="drop",175);
         int cx = area.Left+area.Width/2, cy = area.Top+area.Height/2;
         var saved = g.Save();
@@ -100,15 +99,35 @@ internal sealed partial class WorkspaceView
         using (var dot = new SolidBrush(Color.FromArgb(27,202,193,235)))
             g.FillRectangles(dot,cardDots);
 
-        g.TranslateTransform(cx,cy-30-8*lift+26*rest*rest+5*DragImpulse());
+        g.TranslateTransform(cx,cy-30-8*lift+32*rest*rest+5*DragImpulse());
+        // Tiny registration marks echo the print layout and settle out of view.
+        float flash=Math.Max(0,(float)Math.Sin(u*Math.PI));
+        float marks=Math.Max(flash,lift);
+        if(marks>.01f)
+        {
+            using(var mark=new Pen(Color.FromArgb((int)(185*marks),Ink(Accent)),1.6f))
+            {
+                mark.StartCap=mark.EndCap=LineCap.Round;
+                for(int n=0;n<4;n++)
+                {
+                    float dx=(n&1)==0?-1:1,dy=n<2?-1:1;
+                    float x=dx*(State.Wide?169:145)*(1.08f-.08f*marks);
+                    float markY=dy*(State.Wide?118:107)*(1.08f-.08f*marks);
+                    g.DrawLine(mark,x,markY,x-dx*14*marks,markY);
+                    g.DrawLine(mark,x,markY,x,markY-dy*14*marks);
+                }
+            }
+        }
         float scale = (State.Wide ? 1.13f : 1f) * (1-.08f*rest*rest);
         g.ScaleTransform(scale,scale);
         for (int i=2; i>=0; i--)
         {
             var layer = g.Save();
             int side = i==2 ? 1 : i==1 ? -1 : 0;
-            g.TranslateTransform(side*(43*fan+12*lift), i==0 ? 0 : 8);
-            g.RotateTransform(side*(18*fan+5*lift) - 5*lift - 6*rest*rest);
+            float spread=side>0 ? fan : 1+(fan-1)*(1-.8f*u);
+            float bounce=(float)Math.Sin(Math.PI*u*2)*rest;
+            g.TranslateTransform(side*(43*spread+12*lift),i==0?-12*bounce:8+side*7*bounce);
+            g.RotateTransform(side*(18*spread+5*lift)-5*lift-10*rest*rest+(i==0?6*bounce:0));
             g.DrawImage(CardImage(i),-59,-83,118,174);
             if(i==0)
             {

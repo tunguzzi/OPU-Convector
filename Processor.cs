@@ -25,6 +25,29 @@ internal sealed class Processor : IDisposable
         return Encoding.UTF8.GetString(Convert.FromBase64String(value));
     }
 
+    private readonly Processor owner;
+    private readonly object extraction = new object();
+    internal Processor(Processor shared=null) { owner=shared; }
+
+    private string Runtime()
+    {
+        lock(extraction)
+        {
+            if(closed)throw new ObjectDisposedException("OPU");
+            if(directory==null)
+            {
+                try {Extract();}
+                catch
+                {
+                    if(directory!=null)try {Directory.Delete(directory,true);} catch(IOException){} catch(UnauthorizedAccessException){}
+                    directory=null;
+                    throw;
+                }
+            }
+            return directory;
+        }
+    }
+
     private void Extract()
     {
         directory = Path.Combine(Path.GetTempPath(), "OPU-" + Guid.NewGuid().ToString("N"));
@@ -34,15 +57,23 @@ internal sealed class Processor : IDisposable
         using (var reader = new BinaryReader(compressed))
         {
             int length;
+            var buffer=new byte[65536];
+            var folders=new System.Collections.Generic.HashSet<string>();
             while ((length = reader.ReadInt32()) > 0)
             {
                 string name = Encoding.UTF8.GetString(reader.ReadBytes(length));
                 string target = Path.Combine(directory, name);
-                Directory.CreateDirectory(Path.GetDirectoryName(target));
-                int size = reader.ReadInt32();
-                byte[] content = reader.ReadBytes(size);
-                if (content.Length != size) throw new InvalidDataException("Сборка повреждена.");
-                File.WriteAllBytes(target, content);
+                var folder=Path.GetDirectoryName(target);
+                if(folders.Add(folder)) Directory.CreateDirectory(folder);
+                int size=reader.ReadInt32();
+                using(var output=File.Create(target))
+                while(size>0)
+                {
+                    int read=reader.Read(buffer,0,Math.Min(size,buffer.Length));
+                    if(read==0) throw new InvalidDataException("Сборка повреждена.");
+                    output.Write(buffer,0,read);
+                    size-=read;
+                }
             }
         }
     }
@@ -51,16 +82,7 @@ internal sealed class Processor : IDisposable
     {
         if (worker != null && !worker.HasExited) return;
         if (worker != null) worker.Dispose();
-        if (directory == null)
-        {
-            try { Extract(); }
-            catch
-            {
-                if(directory!=null) try{Directory.Delete(directory,true);}catch(IOException){}catch(UnauthorizedAccessException){}
-                directory=null;
-                throw;
-            }
-        }
+        directory=(owner??this).Runtime();
         if(closed) throw new ObjectDisposedException("OPU");
         var config = new ProcessStartInfo {
             FileName = Path.Combine(directory, "python.exe"),
@@ -95,7 +117,7 @@ internal sealed class Processor : IDisposable
         {
             if (closed) throw new ObjectDisposedException("OPU");
             Start();
-            bool track=fields[0]=="info" || fields[0]=="export" || fields[0]=="check" || fields[0]=="estimate" || fields[0]=="archive";
+            bool track=owner==null && (fields[0]=="ink" || fields[0]=="studio" || fields[0]=="info" || fields[0]=="export" || fields[0]=="check" || fields[0]=="estimate" || fields[0]=="archive");
             if(track)
             {
                 File.Delete(Path.Combine(directory,"cancel.job"));
@@ -168,7 +190,7 @@ internal sealed class Processor : IDisposable
                 }
                 worker.Dispose();
             }
-            if (directory == null) return;
+            if (directory == null || owner!=null) return;
             for (int attempt = 0; attempt < 4; attempt++)
             {
                 try { Directory.Delete(directory, true); return; }
