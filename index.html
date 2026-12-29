@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#141318">
+<title>ОПУ Конвектор 0.93.2 для Windows</title>
+<link rel="icon" href="mark.png?v=092">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--dim:#b7b3c2;--ink:#faf9ff;--lilac:#ccb8ff}
+body{margin:0;min-height:100vh;background:#141318;color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+body::before{content:"";position:fixed;inset:0;z-index:-1;background:radial-gradient(ellipse 52% 74% at 15% 23%,#7758b927,transparent),radial-gradient(ellipse 41% 65% at 85% 72%,#cb3b4f19,transparent);pointer-events:none}
+main{width:min(92vw,1240px,max(860px,calc((100svh - 271px)*1.77778)));margin:auto;padding:clamp(24px,4vh,58px) 0 24px}
+header,.brand,nav,a,footer,.keys,.keys span,.caption{display:flex;align-items:center}
+header,footer,.caption{justify-content:space-between}
+header{gap:20px;margin-bottom:clamp(21px,3vh,36px)}
+.brand{gap:17px}
+.logo{width:clamp(52px,4.7vw,68px);aspect-ratio:1}
+h1{font-size:clamp(26px,2.4vw,36px);line-height:1.16;font-weight:650;letter-spacing:-.04em;margin:0 0 5px}
+h1 span{color:var(--lilac);font-weight:490;font-variant-numeric:tabular-nums}
+p{margin:0;color:var(--dim)}
+.brand p{font-size:14px}
+nav{gap:10px}
+a{gap:9px;color:inherit;text-decoration:none}
+.btn{position:relative;overflow:hidden;justify-content:center;min-height:47px;border:1px solid #ffffff24;border-radius:11px;padding:0 19px;font-size:15px;font-weight:600;white-space:nowrap;background:#ffffff09;transition:background-color .2s,transform .22s,border-color .2s}
+.btn svg{width:19px;height:19px}
+.primary{border-color:#b69ded8a;background:linear-gradient(115deg,#8060c9,#6342b4);box-shadow:0 5px 18px #522f9c33,inset 0 1px #ffffff12}
+.primary::after{content:"";position:absolute;inset:-1px;background:linear-gradient(110deg,transparent 23%,#fff3 50%,transparent 77%);transform:translateX(-120%);transition:transform .65s}
+.btn:hover{border-color:#baa0ecaa;background-color:#ffffff12;transform:translateY(-2px)}
+.primary:hover::after{transform:translateX(120%)}
+.btn:active{transform:scale(.97)}
+a:focus-visible,video:focus-visible{outline:3px solid var(--lilac);outline-offset:4px}
+figure{margin:0}
+.frame{position:relative;padding:1px;background:linear-gradient(135deg,#b79bf8a1,#56515e 35%,#4a464e 68%,#db667b9e);border-radius:16px;box-shadow:0 18px 56px #05040954}
+.frame::after{content:"";position:absolute;inset:2% 5%;z-index:-1;background:linear-gradient(120deg,#744dd872,transparent 48%,#dd3a4b57);filter:blur(55px)}
+figure img{display:block;width:100%;height:auto;aspect-ratio:16/9;border-radius:15px;background:#28272a;object-fit:contain}
+.caption{margin:19px 0 24px;gap:12px;flex-wrap:wrap;font-size:14px;color:var(--dim)}
+.keys{flex-wrap:wrap;gap:12px 17px}
+.keys span{gap:8px;white-space:nowrap}
+kbd{display:inline-block;border:1px solid #ffffff26;border-bottom-width:2px;box-shadow:0 2px 3px #0001;border-radius:6px;min-width:33px;padding:2px 7px;background:#ffffff0b;font:600 13px/1.45 "Segoe UI",system-ui,sans-serif;text-align:center;color:#e7e4f0}
+.caption strong{font-weight:550;color:#dfdce5}
+footer{padding-top:18px;border-top:1px solid #ffffff18;gap:14px 28px;font-size:14px;flex-wrap:wrap}
+footer a{color:var(--lilac);gap:7px;white-space:nowrap;text-underline-offset:4px}
+footer a:hover{text-decoration:underline}
+footer svg{width:16px;height:16px}
+@media(min-width:861px) and (prefers-reduced-motion:no-preference){
+  header,.frame,.caption,footer{animation:appear .62s cubic-bezier(.15,.83,.28,1) both}
+  .frame{animation-delay:.06s}.caption{animation-delay:.13s}footer{animation-delay:.18s}
+  @keyframes appear{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+}
+@media(min-width:861px) and (max-height:790px){
+  main{padding-block:20px 11px}
+  header{margin-bottom:18px}
+  .caption{margin:14px 0 16px}
+  footer{padding-top:14px;font-size:13px}
+}
+@media(max-width:860px){
+  header{align-items:flex-start;flex-direction:column;gap:19px}
+  .caption{align-items:flex-start;flex-direction:column}
+  .keys{gap:10px 21px}
+}
+@media(max-width:600px){
+  .brand{gap:12px}.logo{width:44px}
+  h1{font-size:clamp(19px,5.8vw,26px)}
+  .brand p{font-size:12px}
+  nav{width:100%;gap:8px}
+  .btn{flex:1;gap:7px;min-height:44px;font-size:14px;padding:0 7px}
+  .btn svg{width:17px}
+  .frame{border-radius:10px}figure img{border-radius:9px}
+  .caption{margin-bottom:20px}.keys{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;width:100%;font-size:13px}
+  .keys span{white-space:normal;line-height:1.25}
+  footer{align-items:flex-start;flex-direction:column}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}.primary::after{display:none}}
+.switch{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px;background:#ffffff09;border:1px solid #ffffff0f;border-radius:12px}
+button{color:#d6d2e0;font:inherit;border:0;border-radius:8px;cursor:pointer;background:transparent;padding:8px 14px;transition:background .16s}
+button:hover{background:#ffffff0d}
+button[aria-pressed=true]{color:white;background:#584493}
+button:focus-visible{outline:2px solid #cbbaff}
+@media(max-width:540px){button{font-size:12px;padding:8px}.switch{gap:0}footer{gap:11px}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <img class="logo" src="mark.png?v=092" alt="">
+      <div>
+        <h1>ОПУ Конвектор <span>0.93.2</span></h1>
+        <p>Брошюры, двусторонняя печать и копии на рулоне · Windows x64</p>
+      </div>
+    </div>
+    <nav aria-label="Скачать версию 0.93.2">
+      <a class="btn primary" href="OPU-0.93.2.zip" download="OPU-0.93.2.zip"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>Скачать ZIP</a>
+      <a class="btn" href="OPU-0.93.2.exe" download="OPU-0.93.2.exe"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M2 3h9v8H2zm11 0h9v8h-9zM2 13h9v8H2zm11 0h9v8h-9z"/></svg>Скачать EXE</a>
+    </nav>
+  </header>
+  <figure>
+    <div class="frame"><img id="shot" width="1440" height="810" src="Roll092.png" alt="Три макета в шести экземплярах на рулоне с рабочей шириной 1580 мм"></div>
+    <figcaption class="caption">
+      <div class="switch" aria-label="Снимки приложения">
+        <button aria-pressed="true" data-view="Roll092" data-alt="Три макета в шести экземплярах на рулоне с рабочей шириной 1580 мм">Рулон</button>
+        <button aria-pressed="false" data-view="Wide092" data-alt="Настройка стыка и расчёт размеров с нахлёстом">Стыки</button>
+        <button aria-pressed="false" data-view="Book932" data-alt="Спуск восьми страниц на два листа A4">Брошюра</button>
+        <button aria-pressed="false" data-view="Duplex932" data-alt="Двусторонняя раскладка 24 изделий на листе SRA3">Две стороны</button>
+        <button aria-pressed="false" data-view="Digital092" data-alt="Открытые в приложении DOCX, XLSX и PPTX">Документы</button>
+      </div>
+      <span>Распакуй ZIP и запусти <strong>OPU-0.93.2.exe</strong></span>
+    </figcaption>
+  </figure>
+  <footer>
+    <p>В ZIP есть памятка. EXE можно запустить без установки.</p>
+    <a href="OPU-0.93.1.zip" download>Версия 0.93.1 · ZIP</a>
+    <a href="OPU-0.93.zip" download="OPU-0.93.zip">Версия 0.93 · ZIP</a>
+    <a href="OPU-0.92-tif.zip" download="OPU-0.92-tif.zip">Версия 0.92.tif · ZIP</a>
+    <a href="OPU-0.92.zip" download="OPU-0.92.zip">Версия 0.92 · ZIP</a>
+    <a href="OPU.zip" download="OPU.zip">Версия 0.9 · ZIP</a>
+    <a href="OPU-0.91.zip" download="OPU-0.91.zip">Экспериментальная 0.91 · ZIP</a>
+  </footer>
+</main>
+<script>
+const shot=document.querySelector('#shot');
+const buttons=document.querySelectorAll('button[data-view]');
+for(const b of buttons)b.addEventListener('click',()=>{
+  shot.src=b.dataset.view+'.png';
+  shot.alt=b.dataset.alt;
+  for(const btn of buttons)btn.setAttribute('aria-pressed',String(btn===b));
+});
+</script>
+</body>
+</html>

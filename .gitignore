@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+/runtime/imports-*/
+/runtime/cancel.job
+/runtime.gz*
+/OPU-*.exe
+/OPU-*.zip
+/release/
+/office_wheels/
+/qa_docs/profile/
+/qa_tables/libs/
+/gui.png
+/CheckUI.exe
