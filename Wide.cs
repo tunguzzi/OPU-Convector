@@ -60,20 +60,37 @@ internal sealed partial class WorkspaceView
     {
         float old=Zoom;
         float diff=DesiredZoom-Zoom;
-        if(Math.Abs(diff)>.002f) { Zoom+=diff*.32f; Animating=true; }
+        if(Math.Abs(diff)>.002f) { Zoom+=diff*FluidStep(36); Animating=true; }
         else Zoom=DesiredZoom;
         if(Zoom!=old) Pan=new PointF(anchor.X+(Pan.X-anchor.X)*Zoom/old,anchor.Y+(Pan.Y-anchor.Y)*Zoom/old);
     }
+    private List<Target> lastTargets;
+    private readonly Dictionary<string,Target> rollItems=new Dictionary<string,Target>();
     internal Target ActiveTarget {get{
         string key=State.Current==null?"":"p"+State.Current.Id+"_"+State.Current.Pages[State.Page];
-        var active=Targets.FirstOrDefault(t=>t.Key==SelectedObject && (t.Key==key || t.Key.StartsWith(key+"_",StringComparison.Ordinal)));
-        return active??Targets.FirstOrDefault(t=>t.Key==key);
+        if(!State.Roll || Targets.Count==0)return null;
+        if(lastTargets!=Targets)
+        {
+            rollItems.Clear();
+            foreach(var item in Targets)rollItems[item.Key]=item;
+            lastTargets=Targets;
+        }
+        Target result;
+        if(SelectedObject!=null && (SelectedObject==key || SelectedObject.StartsWith(key+"_",StringComparison.Ordinal))
+            && rollItems.TryGetValue(SelectedObject,out result))return result;
+        rollItems.TryGetValue(key,out result);
+        return result;
     }}
     internal bool Interactive {get {return Preview!=null && State.Wide && PreviewMessage==null;}}
     internal Target At(Point pos)
     {
         if (!Interactive || !Board.Contains(pos)) return null;
-        return Targets.LastOrDefault(t=>(t.Key.StartsWith("g") || t.Key.StartsWith("p")) && t.Bounds.Contains(pos));
+        for(int i=Targets.Count-1;i>=0;i--)
+        {
+            var t=Targets[i];
+            if(t.Bounds.Contains(pos) && (t.Key[0]=='g' || t.Key[0]=='p'))return t;
+        }
+        return null;
     }
     internal void Center()
     {
@@ -94,22 +111,26 @@ internal sealed partial class WorkspaceView
         Box(27,176,272,348,Low,8,Edge);
         if(State.Files.Count==0)
             Label("Перетащите макеты",29,335,266,16,Dim,false,true);
-        for(int row=0;row<6 && row+State.First<State.Files.Count;row++)
+        for(int row=0;row<shown.Count;row++)
         {
             int index=State.First+row;
-            var f=State.Files[index];
-            int y=206+row*57;
+            var item=shown[row];
+            var f=item.File;
+            float u=RowProgress(item,row);
+            int y=item.Y+(int)Math.Round((item.From-item.Y)*(1-u));
             string key="file"+index;
             bool active=State.Selection.Contains(f.Id);
-            Area(key,29,y-27,State.Roll?185:259,55);
+            Area(key,29,item.Y-27,State.Roll?185:259,55);
             float strength=Transition("wsel"+row,active,130);
             int bg=Blend(Blend(Low,Raised,Transition("wover"+row,Hover==key)*.6f),Primary,strength*.58f);
             Box(29,y-27,259,54,bg,7,Blend(bg,Border,strength));
-            Grip(39,y-6,active?Accent:Dim);
-            Label(f.Name,56,y-9,155,15,Text,active);
-            if(State.Roll)QuantityBadge(index,f,y,bg);
-            else Label(f.Size,208,y-9,80,14,Quiet);
-            Label(f.DisplayType+"    ·    "+(f.TotalPages>1 ? f.Pages.Length+" стр." : f.Detail),56,y+11,State.Roll?156:220,13,active?Accent:Dim);
+            float opacity=item.New?u:1;
+            int subtle=Blend(bg,active?Accent:Dim,opacity);
+            Grip(39,y-6,subtle);
+            Label(f.Name,56,y-9,155,15,Blend(bg,Text,opacity),active);
+            if(State.Roll)QuantityBadge(index,f,item.Y,bg);
+            else Label(f.Size,208,y-9,80,14,Blend(bg,Quiet,opacity));
+            Label(f.DisplayType+"    ·    "+(f.TotalPages>1 ? f.Pages.Length+" стр." : f.Detail),56,y+11,State.Roll?156:220,13,subtle);
         }
         if (State.Files.Count>6)
         {
@@ -151,14 +172,25 @@ internal sealed partial class WorkspaceView
                 g.DrawString(PreviewMessage??"Выберите файл",font,brush,new RectangleF(395,380,595,112),fmt);
             return;
         }
-        TickZoom();
+        DrawProof(BoardArt);
+        if(State.Roll)
+        {
+            var active=ActiveTarget;
+            var save=g.Save();
+            g.SetClip(Board,CombineMode.Intersect);
+            if(active!=null && active.Key==SelectedObject && active!=HeldObject)
+                RollHighlight(active.Bounds,false);
+            if(HeldObject!=null)RollHighlight(HeldObject.Bounds,true);
+            MoveReadout();
+            g.Restore(save);
+        }
+        if(PreviewMessage=="Подготовка…") Spinner(1021,214);
+    }
+    private void BoardArt()
+    {
         PixelsPerMM=Math.Min((Board.Width-36)/PaperWidth,(Board.Height-36)/PaperHeight)*Zoom;
         float w=PaperWidth*PixelsPerMM,h=PaperHeight*PixelsPerMM;
         float x=Board.Left+(Board.Width-w)/2+Pan.X, y=Board.Top+(Board.Height-h)/2+Pan.Y;
-        var state=g.Save();
-        g.SetClip(Board);
-        float amount=previewIncoming && Zoom<=1.35f && HeldObject==null && !FastPaint ? Fade(previewTime,155) : 1;
-        y+=5*(1-amount);
         g.DrawImage(Preview,x,y,w,h);
         DrawTile(x,y,w,h);
         if(State.Roll)
@@ -217,17 +249,18 @@ internal sealed partial class WorkspaceView
                     g.DrawRectangle(pen,left,top,rect.Width,rect.Height);
                 }
                 if(State.Roll)RollProblem(rect,x);
-                if(State.Roll && selected)RollHighlight(rect,moving);
             }
         }
-        if(State.Roll)MoveReadout();
-        g.Restore(state);
-        if(PreviewMessage=="Подготовка…") Spinner(1021,214);
     }
     private void WideArea()
     {
-        WideList();
-        Sidebar();
+        PanelIn(WideList,0);
+        PanelIn(WideBoard,25);
+        PanelIn(Sidebar,45);
+        PanelIn(WideFooter,67);
+    }
+    private void WideBoard()
+    {
         Box(322,119,740,591,Panel,13,Edge);
         RollTabs();
         if(!State.Roll && (Editing!=null || State.Paper!=0) && !Original.IsEmpty)
@@ -266,6 +299,10 @@ internal sealed partial class WorkspaceView
             Button("coords",title,452,648,465,false,target!=null && (decimal)target.W<=State.Usable);
             Button("dpi","DPI",929,648,116);
         }
+    }
+    private void WideFooter()
+    {
+        bool active=State.Current!=null;
         Box(16,722,1408,72,Panel,13,Edge);
         Button("rollcfg","Рулон   "+State.Setup["rollW"]+" мм",32,736,219);
         if(State.Roll)
@@ -311,6 +348,7 @@ internal sealed partial class WorkspaceView
 
     internal void ClearTile()
     {
+        proofDirty=true;
         if(Tile!=null) Tile.Dispose();
         Tile=null;
     }

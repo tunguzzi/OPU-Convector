@@ -1,4 +1,3 @@
-using System.Drawing.Imaging;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -34,14 +33,16 @@ internal sealed partial class WorkspaceView
         get { return status; }
         set { status=value; statusTime=Environment.TickCount; }
     }
-    internal int StatusDelay {get{return string.IsNullOrEmpty(Status)||Busy ? 0 : (State.Wide?4200:3670)-(clock-statusTime);}}
+    internal int StatusDelay {get{return string.IsNullOrEmpty(Status)||Busy ? 0 : (State.Wide?4200:3670)-unchecked(clock-statusTime);}}
     internal void NewPreview()
     {
+        proofDirty=true;
         previewIncoming=lastPreviewKey!=SourceKey;
         lastPreviewKey=SourceKey;
         previewTime=Environment.TickCount;
     }
     private readonly Dictionary<string,float> levels=new Dictionary<string,float>();
+    private readonly Dictionary<string,int> advancing=new Dictionary<string,int>();
     private readonly Image wideLogo = Image.FromStream(Assembly.GetExecutingAssembly().GetManifestResourceStream("wide.png"));
 
     private static int Blend(int from,int to,float part)
@@ -56,10 +57,14 @@ internal sealed partial class WorkspaceView
     {
         float old, target=on?1:0;
         if (!levels.TryGetValue(key,out old)) old=0;
-        float step=Math.Min(45,Math.Max(1,clock-last))/(float)duration;
+        if(old==target){advancing.Remove(key);return target;}
+        int at;
+        int elapsed=advancing.TryGetValue(key,out at)?unchecked(clock-at):12;
+        float step=Math.Max(0,elapsed)/(float)duration;
         float value=old<target?Math.Min(target,old+step):Math.Max(target,old-step);
         levels[key]=value;
-        if (value!=target) Animating=true;
+        if (value!=target){advancing[key]=clock;Animating=true;}
+        else advancing.Remove(key);
         return value*value*(3-2*value);
     }
     private float Fade(int start,int duration)
@@ -90,7 +95,7 @@ internal sealed partial class WorkspaceView
     internal void Enter(){entering=true;RestartCards();}
     internal Point Physical(Point p)
     {
-        return new Point((int)((p.X+Side)*Scale),(int)((p.Y+Gap)*Scale));
+        return new Point((int)((p.X+Side)*Scale),(int)((p.Y+(p.Y<48?0:Gap))*Scale));
     }
     internal Point Logical(Point pt)
     {
@@ -139,6 +144,14 @@ internal sealed partial class WorkspaceView
     {
         foreach(var font in fonts.Values) font.Dispose();
         logo.Dispose();wideLogo.Dispose();DisposeCards();
+        if(proof!=null)proof.Dispose();
+        nearText.Dispose();centerText.Dispose();
+    }
+    private readonly StringFormat nearText=TextFormat(false),centerText=TextFormat(true);
+    private static StringFormat TextFormat(bool center)
+    {
+        return new StringFormat{FormatFlags=StringFormatFlags.NoWrap,Trimming=StringTrimming.EllipsisCharacter,
+            Alignment=center?StringAlignment.Center:StringAlignment.Near,LineAlignment=StringAlignment.Center};
     }
     private void Label(string value, int x, int centerY, int w, int size=17, int color=Text, bool bold=false, bool center=false)
     {
@@ -148,10 +161,7 @@ internal sealed partial class WorkspaceView
         if(!fonts.TryGetValue(key,out font))
             fonts[key]=font=new Font(Typeface,size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);
         using (var brush = new SolidBrush(Ink(color)))
-        using (var format = new StringFormat {
-            FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter,
-            Alignment = center ? StringAlignment.Center : StringAlignment.Near, LineAlignment = StringAlignment.Center
-        }) g.DrawString(value, font, brush, new RectangleF(x, centerY-17, w, 34), format);
+            g.DrawString(value,font,brush,new RectangleF(x,centerY-17,w,34),center?centerText:nearText);
     }
 
     private bool Area(string id, int x, int y, int width, int height, bool enabled=true)
@@ -177,7 +187,8 @@ internal sealed partial class WorkspaceView
         y-=(int)Math.Round(hover);
         Box(x+down, y+down, width-2*down, 44-2*down, fill, 9, enabled && primary ? Blend(Primary,Border,.48f) : Blend(Edge,Accent,.55f*hover));
         if(primary && enabled)ButtonShine(id,x,y,width,44);
-        Label(caption, x, y+22+down/2, width, 17, enabled ? White : Dim, primary, true);
+        if(enabled)ButtonPulse(id,x,y,width,44);
+        Label(caption, x, y+22+down/2, id=="grid"&&!primary?width-20:width, 17, enabled ? White : Dim, primary, true);
         if(id=="save" && enabled)SavedCheck(x,y,width);
     }
 
@@ -219,12 +230,13 @@ internal sealed partial class WorkspaceView
     {
         g.DrawImage(State.Wide?wideLogo:logo,20,7,34,34);
         Label("ОПУ Конвектор",66,24,201,20,Text,true);
-        Label("0.93.2",262,25,76,15,Dim);
+        Label("0.93.3",262,25,76,15,Dim);
         Box(449,4,542,41,Low,10);
         float t=Transition("mode",State.Wide,215);
-        Box(451+230*t,6,228+80*t,37,Blend(0x584493,0x890000,t),8);
+        TabSlide(451,6,228,37,230,80,t,State.Wide,Blend(0x584493,0x890000,t));
         Mode(451,228,false);
         Mode(681,308,true);
+        ToolsButton();
         g.TranslateTransform(Side,0);
         for (int i=0; i<3; i++)
         {
@@ -275,7 +287,8 @@ internal sealed partial class WorkspaceView
         }
         else
         {
-            Button("grid",State.Setup.On("grid")?"Раскладка   "+State.Setup["cols"]+" × "+State.Setup["rows"]:"Раскладка и спуск  ▾",449,60,213,State.Setup.On("grid"));
+            Button("grid",State.Setup.On("grid")?"Раскладка   "+State.Setup["cols"]+" × "+State.Setup["rows"]:"Раскладка и спуск",449,60,213,State.Setup.On("grid"));
+            if(!State.Setup.On("grid"))Line(Quiet,1.7f,632,80,637,85,642,80);
             Button("dpi","Порог DPI",672,60,122);
         }
         int left=State.Wide?666:804;
@@ -357,34 +370,55 @@ internal sealed partial class WorkspaceView
     private class Row
     {
         internal Input File;
-        internal int Y;
+        internal int Y,From;
+        internal bool New;
     }
     private List<Row> shown=new List<Row>(), oldRows=new List<Row>();
     private int rowStart;
+    private bool priorWide;
+    private void PrepareRows()
+    {
+        int count=Math.Max(0,Math.Min(6,State.Files.Count-State.First));
+        bool changed=shown.Count!=count || State.Wide!=priorWide;
+        for(int i=0;!changed && i<count;i++)
+            changed=shown[i].File!=State.Files[State.First+i];
+        if(!changed)return;
+        var reuse=oldRows;
+        oldRows=shown;
+        shown=reuse;
+        shown.Clear();
+        if(priorWide!=State.Wide)oldRows.Clear();
+        priorWide=State.Wide;
+        rowStart=clock;
+        for(int i=0;i<count;i++)
+        {
+            var file=State.Files[State.First+i];
+            int y=State.Wide ? 206+57*i : 301+45*i;
+            var prior=oldRows.Find(r=>r.File.Id==file.Id);
+            shown.Add(new Row{File=file,Y=y,From=prior==null?y+8:prior.Y,New=prior==null});
+        }
+        oldRows.RemoveAll(old=>shown.Exists(item=>item.File.Id==old.File.Id));
+    }
+    private float RowProgress(Row item,int i)
+    {
+        if(item.Y==item.From || FastPaint || MovingRow>=0)return 1;
+        float t=Phase(rowStart,item.New?i*14:0,155);
+        return 1-(1-t)*(1-t)*(1-t);
+    }
     private void DrawRows()
     {
-        var now=State.Files.Skip(State.First).Take(6).ToList();
-        if (!shown.Select(r=>r.File).SequenceEqual(now))
-        {
-            oldRows=shown;
-            shown=now.Select((file,i)=>new Row {File=file,Y=301+45*i}).ToList();
-            rowStart=clock;
-        }
-        float amount=oldRows.Count==0 && shown.Count==0 ? 1 : Fade(rowStart,155);
-        if (amount>=1) oldRows.Clear();
-        if (State.Files.Count==0 && amount>=1)
+        float amount=oldRows.Count==0?1:Fade(rowStart,140);
+        if(amount>=1)oldRows.Clear();
+        if(State.Files.Count==0 && amount>=1)
             Label("Добавьте макеты для печати",35,416,890,18,Dim,false,true);
-        foreach (Row removed in oldRows)
-        {
-            if (!now.Contains(removed.File))
-                RowText(removed.File,removed.Y-(int)(7*amount),false,1-amount,Low);
-        }
+        foreach(Row removed in oldRows)
+            RowText(removed.File,removed.Y-(int)(7*amount),false,1-amount,Low);
         for (int row=0;row<shown.Count;row++)
         {
             int index=State.First+row;
             var item=shown[row];
-            var prior=oldRows.FirstOrDefault(r=>r.File==item.File);
-            int y=item.Y+(int)((prior==null?9:prior.Y-item.Y)*(1-amount));
+            float u=RowProgress(item,row);
+            int y=item.Y+(int)Math.Round((item.From-item.Y)*(1-u));
             bool selected=State.Selection.Contains(item.File.Id);
             string id="file"+index;
             Area(id,36,item.Y-22,880,44);
@@ -394,14 +428,14 @@ internal sealed partial class WorkspaceView
             if (strength>0 || hover>0)
                 Box(36,y-21,880,43,bg,6,Blend(bg,Border,strength));
             else if (row>0) Line(0x3e3d40,1,48,y-22,904,y-22);
-            RowText(item.File,y,selected,prior==null?amount:1,bg);
+            RowText(item.File,y,selected,item.New?u:1,bg);
         }
     }
 
     private void RowText(Input file,int y,bool selected,float alpha,int bg)
     {
         int ink=Blend(bg,Text,alpha);
-        Grip(45,y-6,Dim);
+        Grip(45,y-6,Blend(bg,Dim,alpha));
         FileIcon(65,y-13,Blend(bg,selected?Accent:Quiet,alpha),file.Type=="PDF");
         Label(file.Name,97,y,306,17,ink);
         Label(file.DisplayType,419,y,112,16,ink);
@@ -409,6 +443,24 @@ internal sealed partial class WorkspaceView
         string pages=file.Pages.Length+(file.Pages.Length<file.TotalPages?" из "+file.TotalPages:"")+" стр.";
         Label(file.Type=="PDF" || file.TotalPages>1 ? pages : file.Detail,660,y,173,16,ink);
         Label(file.TotalPages>1?"—":file.Color,836,y,78,15,ink);
+    }
+
+    private void DigitalArt()
+    {
+        float ratio=Math.Min(420f/Preview.Width,368f/Preview.Height)*Zoom;
+        float w=Preview.Width*ratio,h=Preview.Height*ratio;
+        float x=1191-w/2+Pan.X,y=362-h/2+Pan.Y;
+        g.DrawImage(Preview,x,y,w,h);
+        DrawTile(x,y,w,h);
+        if(State.Plus && !State.Setup.On("grid"))
+        {
+            float inset=2*w/(float)State.Width;
+            using(var pen=new Pen(Ink(Border),1.3f))
+            {
+                pen.DashPattern=new float[]{4,3};
+                g.DrawRectangle(pen,x+inset,y+inset,w-2*inset,h-2*inset);
+            }
+        }
     }
 
     private void PreviewPane()
@@ -427,33 +479,7 @@ internal sealed partial class WorkspaceView
         }
         else
         {
-            var saved=g.Save();
-            g.SetClip(Viewport);
-            TickZoom();
-            float ratio = Math.Min(420f/Preview.Width, 368f/Preview.Height)*Zoom;
-            float w = Preview.Width*ratio, h = Preview.Height*ratio;
-            float x = 1191-w/2+Pan.X, y = 362-h/2+Pan.Y;
-            float alpha=previewIncoming && Zoom<=1.35f && !FastPaint ? Fade(previewTime,155):1;
-            y+=7*(1-alpha);
-            if (alpha>=1) {g.DrawImage(Preview,x,y,w,h); DrawTile(x,y,w,h);}
-            else using (var attributes=new ImageAttributes())
-            {
-                var matrix=new ColorMatrix();
-                matrix.Matrix33=alpha;
-                attributes.SetColorMatrix(matrix);
-                var rect=Rectangle.Round(new RectangleF(x,y,w,h));
-                g.DrawImage(Preview,rect,0,0,Preview.Width,Preview.Height,GraphicsUnit.Pixel,attributes);
-            }
-            if (State.Plus && !State.Setup.On("grid"))
-            {
-                float inset = 2*w/(float)State.Width;
-                using (var pen = new Pen(Ink(Border), 1.3f))
-                {
-                    pen.DashPattern = new float[] {4,3};
-                    g.DrawRectangle(pen,x+inset,y+inset,w-2*inset,h-2*inset);
-                }
-            }
-            g.Restore(saved);
+            DrawProof(DigitalArt);
             if(Math.Abs(Zoom-1)>.001 || !Pan.IsEmpty)
                 Button("center",Math.Round(DesiredZoom*100)+"%",1317,501,86);
         }
@@ -527,7 +553,7 @@ internal sealed partial class WorkspaceView
         if(Fraction>0)
         {
             float delta=Fraction-progressShown;
-            if(delta>.001f){progressShown+=delta*.38f;Animating=true;}
+            if(delta>.001f){progressShown+=delta*FluidStep(35);Animating=true;}
             else progressShown=Fraction;
             Line(Accent,3,40,777,40+(int)(1065*progressShown),777);
         }
@@ -543,8 +569,11 @@ internal sealed partial class WorkspaceView
     internal void Draw(Graphics graphics, int width, int height)
     {
         clock=Environment.TickCount;
+        int elapsed=unchecked(clock-last);
+        frameTime=elapsed>80 || elapsed<0 ? 16 : Math.Max(1,elapsed);
         Animating=false;
         MotionFrame();
+        PrepareRows();
         g = graphics;
         Areas.Clear();
         Scale = Math.Min(width/(float)Width, height/(float)Height);
@@ -561,9 +590,9 @@ internal sealed partial class WorkspaceView
         if (State.Wide) WideArea();
         else
         {
-            FileList();
-            PreviewPane();
-            Settings();
+            PanelIn(FileList,0);
+            PanelIn(PreviewPane,28);
+            PanelIn(Settings,54);
         }
         SortMark();
         if (CanCancel) WorkBar();

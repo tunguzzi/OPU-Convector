@@ -4,7 +4,7 @@ using System.Linq;
 using System.Collections.Generic;
 using System.Globalization;
 
-internal class Input
+internal partial class Input
 {
     internal string FilePath, Type, Size, Detail, Color, ImportedName, ImportFormat, ImportMethod, ImportWarning;
     internal string DisplayType {get{return ImportFormat??Type;}}
@@ -26,13 +26,17 @@ internal class Input
     internal int TotalPages;
     internal bool PageChoice {get{return Type=="PDF" || Type=="TIFF" && TotalPages>1;}}
     internal string Origin;
-    internal static IEnumerable<Input> Load(Processor processor, string path, List<string> errors)
+    internal static IEnumerable<Input> Load(Processor processor, string path, List<string> errors,
+        string[] retryMembers=null, List<string> failedMembers=null)
     {
-        var info = processor.Request("info", Processor.Encode(path));
+        var fields=new[]{"info",Processor.Encode(path)};
+        if(retryMembers!=null && retryMembers.Length>0)fields=fields.Concat(retryMembers.Select(Processor.Encode)).ToArray();
+        var info=processor.Request(fields);
         for (int i=0;i<info.Length;i+=6)
         {
             if (info[i+1]=="ERROR")
             {
+                if(failedMembers!=null)failedMembers.Add(Path.GetFileName(Path.GetDirectoryName(info[i]))+"|"+Path.GetFileName(info[i]));
                 errors.Add(Path.GetFileName(path)+" / "+Path.GetFileName(info[i])+" — "+info[i+4]);
                 continue;
             }

@@ -11,15 +11,15 @@ using System.Runtime.InteropServices;
 
 [assembly:System.Reflection.AssemblyTitle("ОПУ Конвектор")]
 [assembly:System.Reflection.AssemblyProduct("ОПУ Конвектор")]
-[assembly:System.Reflection.AssemblyVersion("0.93.2.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("0.93.2")]
-[assembly:System.Reflection.AssemblyFileVersion("0.93.2.0")]
+[assembly:System.Reflection.AssemblyVersion("0.93.3.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("0.93.3")]
+[assembly:System.Reflection.AssemblyFileVersion("0.93.3.0")]
 
 internal sealed partial class MainWindow : Form
 {
     private readonly WorkspaceView ui = new WorkspaceView();
     private readonly Processor processor = new Processor();
-    private readonly Processor previewProcessor = new Processor();
+    private readonly Processor previewProcessor;
     private Job State { get { return ui.State; } }
     private List<Job> history = new List<Job>(), otherHistory=new List<Job>();
     private Job otherJob=new Job {Wide=true};
@@ -60,7 +60,8 @@ internal sealed partial class MainWindow : Form
 
     private MainWindow()
     {
-        Text = "ОПУ Конвектор 0.93.2";
+        previewProcessor=new Processor(processor);
+        Text = "ОПУ Конвектор 0.93.3";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         FormBorderStyle = FormBorderStyle.None;
         BackColor = WorkspaceView.Ink(WorkspaceView.Canvas);
@@ -73,7 +74,7 @@ internal sealed partial class MainWindow : Form
         Bounds = Fit(area,.90);
         ui.Enter();
         frameTimer.Tick += (s,e) => {
-            if (!ui.Animating || closing) frameTimer.Stop();
+            if (!ui.Animating || closing || WindowState==FormWindowState.Minimized || !Visible) frameTimer.Stop();
             else Invalidate();
         };
         expireTimer.Tick+=(s,e)=>{expireTimer.Stop();Invalidate();};
@@ -233,14 +234,15 @@ internal sealed partial class MainWindow : Form
         }) if (dialog.ShowDialog(this)==DialogResult.OK) AddFiles(dialog.FileNames);
     }
 
-    private async void AddFiles(string[] paths)
+    private async void AddFiles(string[] paths,BatchRun retry=null)
     {
         if (ui.Busy || paths==null || paths.Length==0) return;
         ui.Busy=true;
         ui.Status="Открываю файлы…";
         Invalidate();
         var added=new List<Input>();
-        var errors=new List<string>();
+        var report=new BatchRun(true,retry);
+        var errors=report.Failed;
         Job defaults=State.Copy();
         bool cancelled;
         try
@@ -252,9 +254,29 @@ internal sealed partial class MainWindow : Form
                     {
                         string path=paths[i];
                         work.Report(Path.GetFileName(path),i,paths.Length);
-                        try { added.AddRange(Input.Load(processor,Path.GetFullPath(path),errors)); }
+                        var members=new List<string>();
+                        string[] selected=retry==null?null:retry.RetryMembers[i];
+                        try
+                        {
+                            foreach(var entry in Input.Load(processor,Path.GetFullPath(path),errors,selected,members))
+                            {
+                                added.Add(entry);
+                                string source=Path.GetFileName(path);
+                                report.Success.Add((source==entry.Name?source:source+" / "+entry.Name)+"   ·   стр. "+entry.Pages.Length);
+                            }
+                            if(members.Count>0)
+                            {
+                                report.RetryPaths.Add(path);
+                                report.RetryMembers.Add(members.ToArray());
+                            }
+                        }
                         catch(OperationCanceledException) {break;}
-                        catch(Exception ex) {errors.Add(Path.GetFileName(path)+" — "+ImportMessage(ex));}
+                        catch(Exception ex)
+                        {
+                            errors.Add(Path.GetFileName(path)+" — "+ImportMessage(ex));
+                            report.RetryPaths.Add(path);
+                            report.RetryMembers.Add(selected);
+                        }
                     }
                 });
                 cancelled=processor.Cancelled;
@@ -279,8 +301,7 @@ internal sealed partial class MainWindow : Form
             State.Select(first);
             RefreshPreview();
         }
-        if (errors.Count>0)
-            ShowIssues("Не удалось открыть",added.Count,errors);
+        ShowIssues(report);
     }
 
     private static string ImportMessage(Exception error)
@@ -299,13 +320,15 @@ internal sealed partial class MainWindow : Form
         return message;
     }
 
-    private void ShowIssues(string title,int success,IEnumerable<string> errors)
+    private void ShowIssues(BatchRun report)
     {
-        var rows=errors.Where(value=>!string.IsNullOrWhiteSpace(value)).ToArray();
-        if(rows.Length==0)return;
-        using(var dialog=new ReviewDialog(title,"Успешно    "+success+"\nОшибок    "+rows.Length,
-            string.Join("\n\n",rows),ui.Primary,true,false))
-            dialog.ShowDialog(this);
+        int section=State.Wide?1:0;
+        int kind=report.Import?0:1;
+        reports[section,kind]=report;
+        latestReport[section]=kind;
+        if(report.Failed.Count==0 || closing)return;
+        // Defer until the current operation has cleared its Busy flag.
+        BeginInvoke(new Action(()=>{if((State.Wide?1:0)==section)ShowBatchReport();}));
     }
 
     private void Pages()
@@ -364,7 +387,7 @@ internal sealed partial class MainWindow : Form
             if (archive) summary+="\nRAR    "+(split?"По одному PDF на исходную страницу":"Один PDF");
             ui.Busy=false;ui.Status="";Invalidate();
             using(var dialog=new ReviewDialog("Проверка перед сохранением",summary,review[2],ui.Primary,false,review[0]=="1"))
-                if(dialog.ShowDialog(this)!=DialogResult.OK) {if(press!=null)BeginInvoke(new Action(()=>OpenPress(press.Options.Contains("press=book"))));return;}
+                if(dialog.ShowDialog(this)!=DialogResult.OK) {if(press!=null)BeginInvoke(new Action(()=>{if(press.Options.Contains("press=mixed")) OpenMixed(); else OpenPress(press.Options.Contains("press=book"));}));return;}
         }
         catch(OperationCanceledException) {return;}
         catch(Exception ex)
@@ -412,21 +435,30 @@ internal sealed partial class MainWindow : Form
         {
             request=new [] {"archive",export.Options,split ? "split" : "single",Processor.Encode(destination),archiveFile.Serialize()};
         }
-        else request=export.BuildExport(destination,folder);
+        else
+        {
+            request=export.BuildExport(destination,folder);
+            if(folder)request[4]="folder-report";
+        }
         ui.Busy=true;
         ui.Status=archive ? "Создаю архив…" : "Сохраняю…";
         Invalidate();
         try
         {
             var result=await ProcessJob(request,archive?"Создаю архив":"Сохраняю файлы");
-            if (archive)
-                ui.Status="Готово  ·  PDF в архиве  "+result[0]+(result[1]=="store"?"  ·  RAR без сжатия":"  ·  Сжато в RAR");
-            else if(result.Length>1 && !string.IsNullOrWhiteSpace(result[1]))
+            if(folder)
             {
                 ui.Status="Сохранено файлов  ·  "+result[0];
-                ShowIssues("Не удалось сохранить",int.Parse(result[0]),result[1].Split('\n'));
+                ShowIssues(BatchRun.Export(result,destination,request));
             }
-            else ui.Status=folder ? "Сохранено файлов  ·  "+result[0] : "Сохранено  ·  "+Path.GetFileName(destination);
+            else
+            {
+                ui.Status=archive?"Готово  ·  PDF в архиве  "+result[0]+(result[1]=="store"?"  ·  RAR без сжатия":"  ·  Сжато в RAR")
+                                  :"Сохранено  ·  "+Path.GetFileName(destination);
+                var report=new BatchRun(false){Destination=Path.GetDirectoryName(destination)};
+                report.Success.Add(Path.GetFileName(destination)+(archive?"   ·   PDF в архиве "+result[0]:""));
+                ShowIssues(report);
+            }
         }
         catch(OperationCanceledException) { ui.Status="Сохранение отменено"; }
         catch (Exception ex)
@@ -588,6 +620,7 @@ internal sealed partial class MainWindow : Form
                 ui.SelectedObject=State.Roll && State.Current!=null?"p"+State.Current.Id+"_"+State.Current.Pages[State.Page]:"";
                 ui.Status="";ui.Enter();
                 break;
+            case "tools": OpenTools();return;
             case "preset": Preset();return;
             case "quantity": Estimate();return;
             case "coords": Coordinates();return;
@@ -615,9 +648,10 @@ internal sealed partial class MainWindow : Form
             case "auto": Remember(); State.Setup.Forget("p"); ui.Center(); break;
             case "grid":
                 if(State.Current==null){Setup(id);return;}
-                int layout=Choose("grid",new[]{"Копии на листе","Двусторонняя печать","Брошюра"},-1,264);
+                int layout=Choose("grid",new[]{"Копии на листе","Двусторонняя печать","Брошюра","Разные макеты на листе"},-1,264);
                 if(layout==0)Setup("grid");
-                if(layout>0)OpenPress(layout==2);
+                if(layout==3)OpenMixed();
+                else if(layout>0)OpenPress(layout==2);
                 return;
             case "eye": case "hem": case "cutset": case "tiles": case "rollcfg": case "dpi":
                 Setup(id); return;
@@ -865,6 +899,7 @@ internal sealed partial class MainWindow : Form
             case "drop": return "Перетащите файлы или щёлкните для выбора";
             case "digital": return "Цифровая печать";
             case "wide": return "Широкоформатная печать";
+            case "tools": return "Подготовка заказа и проверка печати  ·  Ctrl+T";
             case "add": return "Добавить макеты, документы или архивы  ·  Ctrl+O";
             case "deletePage": return "Исключить страницу из результата";
             case "reset": return "Сбросить параметры конвертации";
@@ -1032,6 +1067,7 @@ internal sealed partial class MainWindow : Form
         if(e.KeyCode==Keys.D0 && e.Control){ui.Center();Invalidate();return;}
         if (e.Control && e.KeyCode==Keys.Z) Undo();
         if (e.Control && e.KeyCode==Keys.O) PickFiles();
+        if(e.Control && e.KeyCode==Keys.T){OpenTools();return;}
         if(e.Control && e.KeyCode==Keys.B && !State.Wide && State.Current!=null)OpenPress(true);
         if(e.Control && e.KeyCode==Keys.D && !State.Wide && State.Current!=null)OpenPress(false);
         if (e.Control && e.KeyCode==Keys.S) Save();

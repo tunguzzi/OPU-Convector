@@ -31,6 +31,9 @@ def recipes(count,c):
 
 def layout(sources,opt,preview=False,checking=False):
     c=opt.cfg
+    if c['press']=='mixed':
+        import mixed
+        return mixed.layout(sources,opt,preview,checking)
     book=c['press']=='book'
     sw,sh=float(c['sheetW']),float(c['sheetH'])
     iw,ih=opt.width,opt.height
@@ -49,10 +52,16 @@ def layout(sources,opt,preview=False,checking=False):
     sheet=p.grid(base,c)
     flip=int(c.get('flip',0))
     vertical=(sh>=sw)==(flip==0)
+    dx,dy=(0,0) if book else (float(c.get('backX',0)),float(c.get('backY',0)))
+    if not all(math.isfinite(v) and abs(v)<=20 for v in (dx,dy)):
+        raise ValueError('Укажите поправку оборота в пределах 20 мм.')
+    safe=sheet.bleed+(2 if c.get('marks')=='1' else 0)
+    if (dx and abs(dx)>sheet.pieces[0].x-safe+.000001) or (dy and abs(dy)>sheet.pieces[0].y-safe+.000001):
+        raise ValueError('Сдвиг оборота выводит изделие или разметку за край листа. Уменьшите поправку или сетку.')
     subset=range(len(regular))
     if preview:
         side=max(0,min(int(c.get('proofSide',0)),len(regular)-1))
-        subset=[side]
+        subset=[side,side^1] if not book and c.get('pairProof')=='1' else [side]
     originals={}
     sheets=[]
     warnings=[]
@@ -73,12 +82,17 @@ def layout(sources,opt,preview=False,checking=False):
             if i%2 and not book:
                 if vertical:x=sw-x-iw
                 else:y=sh-y-ih
+                x+=dx
+                y+=dy
             pieces.append(replace(originals[index],x=x,y=y))
         sheets.append(p.Sheet(sw,sh,pieces,sheet.bleed))
     return sheets,list(originals.values()),warnings,regular
 
 def report(action,sources,opt):
     c=opt.cfg
+    if c['press']=='mixed':
+        import mixed
+        return mixed.report(action,sources,opt)
     proof=action=='preview'
     sheets,items,warnings,pairs=layout(sources,opt,proof,not proof)
     book=c['press']=='book'
@@ -97,10 +111,11 @@ def report(action,sources,opt):
         else:
             content=f'{c["cols"]} × {c["rows"]}   ·   Изделий на листе {len(sheet.pieces)}'
             summary='Лицо и оборот' if c.get('pairMode')=='0' else f'Пар {pages//2}   ·   Листов {len(pairs)//2}'
-        im=zoomview.render(sheet,opt)
-        stream=io.BytesIO()
-        im.save(stream,format="JPEG",quality=94)
-        return [e.pack(stream.getvalue()),str(len(pairs)),label,content,summary,hint]
+        def jpeg(page):
+            stream=io.BytesIO()
+            zoomview.render(page,opt).save(stream,format='JPEG',quality=94)
+            return e.pack(stream.getvalue())
+        return [jpeg(sheet),str(len(pairs)),label,content,summary,hint]+[jpeg(page) for page in sheets[1:]]
     rows=['Брошюра' if book else 'Двусторонняя раскладка',f'Лист    {p.mm(sheet.width,sheet.height)}',
           f'Готовый формат    {p.mm(opt.width,opt.height)}',f'Листов    {len(sheets)//2}    ·    Страниц в PDF    {len(sheets)}']
     if book:
@@ -108,6 +123,8 @@ def report(action,sources,opt):
     else:
         rows.extend([f'Сетка    {c["cols"]} × {c["rows"]}    ·    Изделий    {sum(len(s.pieces) for s in sheets[::2])}',
                      f'Вылеты    {c["bleed"]} мм    ·    Интервал    {c["gap"]} мм'])
+        if float(c.get('backX',0)) or float(c.get('backY',0)):
+            rows.append(f'Сдвиг оборота в PDF    X {c.get("backX",0)} мм   ·   Y {c.get("backY",0)} мм')
     rows.extend([hint+'    ·    Масштаб при печати 100%', 'Цвет    '+{'auto':'Исходный','CMYK':'CMYK · FOGRA39','RGB':'RGB · sRGB'}[opt.color]])
     quality.inspect(rows,warnings,items,sheets,opt)
     if opt.fit=='fill':warnings.append('При заполнении края макета могут быть обрезаны.')
