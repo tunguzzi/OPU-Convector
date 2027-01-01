@@ -1,0 +1,7 @@
+libvips 8.18.8 (LGPL) is dynamically linked through pyvips 3.2.0 and pyvips-binary.
+Source code and build scripts
+https://github.com/libvips/libvips/releases/tag/v8.18.8
+https://github.com/kleisauke/libvips-packaging
+https://github.com/kleisauke/pyvips-binary
+https://github.com/libvips/pyvips
+The binary and Python bindings are used without modification.
