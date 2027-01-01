@@ -56,6 +56,8 @@ with tempfile.TemporaryDirectory() as folder:
     data = view(item)
     assert int(data[6]) == 900*900
     assert len(data)==15
+    assert visible(data[8]).size==(900,900)
+    assert visible(data[14]).size==(900,900)
     assert visible(data[8]).getpixel((888,100))[0] > 220
     assert visible(data[8]).getpixel((888,100))[1] < 60
     assert visible(data[14]).getpixel((500,100)) == 0
@@ -74,6 +76,9 @@ with tempfile.TemporaryDirectory() as folder:
     except ValueError:pass
     else:raise AssertionError
     assert original==inp.read_bytes()
+    try:save(item,['stale'],dst)
+    except ValueError:pass
+    else:raise AssertionError('Modified input accepted')
     assert save(src(inp,angle=90),view(src(inp,angle=90)),dst)==[1]
     with Image.open(dst) as out:
         assert out.size==pix.size[::-1] and out.info['dpi']==(200,400)
@@ -91,6 +96,41 @@ with tempfile.TemporaryDirectory() as folder:
     assert sum(pixel[:4])==65535*280//100 and pixel[3:]==[65535,33000,10000],pixel
     del out
     print('16-bit CMYK alpha and extra TIFF channel OK')
+    # A single over-limit pixel near the last strip must survive both reductions.
+    # Inputs wider than 32K force independent horizontal/vertical strip steps.
+    stripe = Image.new('CMYK', (40001,69),(0,0,0,255))
+    stripe.putpixel((40000,68),(255,255,255,255))
+    wide=root/'полоса.tif'
+    stripe.save(wide,dpi=(200,200))
+    test=view(src(wide))
+    assert test[6]=='1'
+    assert visible(test[8]).getpixel((899,1)) == (255,31,78)
+    save(src(wide),test,dst)
+    with Image.open(dst) as out:
+        assert out.getpixel((0,0))==(0,0,0,255)
+        assert sum(out.getpixel((40000,68)))==714
+    clean=view(src(dst))
+    assert clean[6]=='0' and clean[9]==clean[10]
+    print('Single-pixel warning, proof aspect ratio and wide-strip processing OK')
+    # A branchy TAC graph directly over RGB→CMYK re-evaluates the ICC
+    # transform many times. Verify each strip is materialized just once.
+    rgb=src(Path('poster1.tif'))
+    report=view(rgb,180)
+    assert int(report[6])>0
+    calls=[]
+    original_limit=ink._limit
+    def limit_strip(im,cap,total=None):
+        calls.append(im.height)
+        return original_limit(im,cap,total)
+    ink._limit=limit_strip
+    try:
+        save(rgb,report,dst,180)
+    finally:
+        ink._limit=original_limit
+    assert sum(calls)==960 and max(calls)<=256
+    assert view(src(dst),180)[6]=='0'
+    assert ink.tiffio.describe(dst).extras==(2,)
+    print('RGB ICC conversion and alpha, bounded correction strips OK')
     doc = Path('tests/тест.pdf')
     report = view(src(doc),200,150)
     assert save(src(doc,'0,2'),report,dst,200,150) == [2]

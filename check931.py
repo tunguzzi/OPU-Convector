@@ -24,7 +24,7 @@ def verify(source,w,h,expected,**settings):
     assert actual(target)==expected,(actual(target),expected)
     if source.pdf:
         assert all('Page 1' in pg.extract_text() for pg in PdfReader(target).pages)
-    else:
+    elif '--proof' in sys.argv:
         shutil.copyfile(target,'test931proof.pdf')
     separate=replace(opt,cfg=dict(opt.cfg,separate='1'))
     with tempfile.TemporaryDirectory(dir=root) as folder:

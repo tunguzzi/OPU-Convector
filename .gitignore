@@ -11,3 +11,6 @@ __pycache__/
 /qa_tables/libs/
 /gui.png
 /CheckUI.exe
+/qa/OrderCheck.exe
+/qa/MotionCheck.exe
+/test931proof.pdf

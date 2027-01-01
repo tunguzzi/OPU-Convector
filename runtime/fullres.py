@@ -165,7 +165,7 @@ class PixelStream(StreamObject):
         except InterruptedError:
             raise
         except Exception as exc:
-            raise ValueError(f'{self.src.path.name} · стр. {self.n+1}. Ошибка записи изображения. {exc}') from exc
+            raise ValueError(f'{self.src.name} · стр. {self.n+1}. Ошибка записи изображения. {exc}') from exc
         end=out.tell()
         out.seek(pos)
         out.write(f'{end-start:20d}'.encode('ascii'))

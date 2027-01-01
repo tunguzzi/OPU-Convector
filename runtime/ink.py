@@ -23,6 +23,8 @@ def _limit(im, cap, total=None):
     Rounding cumulative C and C+M avoids independently rounded components
     exceeding the target by a code value. CMY values remain in proportion.
     """
+    if cap>=4*_depth(im):
+        return im
     if total is None:
         total = _total(im)
     k = im[3]
@@ -86,8 +88,7 @@ def _page(src, n, dpi):
         w, h = page.get_size()
         if angle % 180:
             w, h = h, w
-        with src.path.open('rb') as f:
-            unit = float(e.PdfReader(f).pages[n].user_unit)
+        unit = e.pdf_unit(src.path,n)
         scale = dpi * unit / 72
         width, height = math.ceil(w * scale), math.ceil(h * scale)
         if min(width, height) < 1 or max(width, height) > 160000 or width * height > 4000000000:
@@ -124,9 +125,9 @@ def _page(src, n, dpi):
                    'Оценка по растру PDF. В TIFF текст и вектор станут пикселями. Слои и плашечные краски не сохранятся.')
 
 
-def _pack(im):
+def _pack(im, lossless=False):
     with io.BytesIO() as data:
-        if im.mode == 'L':
+        if im.mode == 'L' or lossless:
             im.save(data, format='PNG', compress_level=2)
         else:
             im.save(data, format='JPEG', quality=91)
@@ -139,8 +140,19 @@ def _proof(data, limit):
     width, height = im.width, im.height
     top = _depth(im)
     cap = top * limit // 100
-    step = max(1, math.ceil(max(width, height)/900))
-    tw, th = math.ceil(width/step), math.ceil(height/step)
+    # Independent X and Y resolutions encode physical stretching in TIFF.
+    # Show the printed aspect ratio; count original pixels, not proof pixels.
+    pw,ph = width/im.xres, height/im.yres
+    scale = min(900/max(pw,ph), im.xres, im.yres)
+    target = max(1,round(pw*scale)), max(1,round(ph*scale))
+    step = max(1,width//target[0])
+    # A very wide banner can have hundreds of source rows per proof row.
+    # Never fetch that entire height at once. Allow at most 1.2 MP or 12 MB
+    # of uncompressed input per strip (unless one row is larger).
+    stride = im.bands * (2 if top == 65535 else 1)
+    budget = max(1, min(1200000,12000000//stride)//width)
+    sy = min(max(1,height//target[1]),budget)
+    tw, th = math.ceil(width/step), math.ceil(height/sy)
     original = Image.new('CMYK', (tw, th))
     after = Image.new('CMYK', (tw, th))
     hot = Image.new('L', (tw, th))
@@ -148,7 +160,7 @@ def _proof(data, limit):
     peak = over = 0
     # Bound memory even for multi-gigabyte TIFFs, keep narrow over-limit
     # features by averaging a floating-point mask before thresholding.
-    lines = max(step, (1200000 // width // step) * step)
+    lines = (budget//sy)*sy
     region = v.Region.new(im)
     for y in range(0, height, lines):
         e.checkpoint()
@@ -158,8 +170,8 @@ def _proof(data, limit):
         values = _total(stripe)
         maximum = int(values.max())
         peak = max(peak, maximum)
-        pos = (0, y // step)
-        size = tw, math.ceil(rows/step)
+        pos = (0, y // sy)
+        size = tw, math.ceil(rows/sy)
         def reduce(part, mode):
             if part.format == 'ushort':
                 part = part.cast('uchar', shift=True)
@@ -171,22 +183,28 @@ def _proof(data, limit):
         original.paste(base, pos)
         if maximum > cap:
             mask = values > cap
-            over += round(mask.avg() * width * rows / 255)
             ink = Image.frombytes('L', (width, rows), bytes(mask.write_to_memory()))
+            over += ink.histogram()[255]
             if size != (width, rows):
                 ink = ink.convert('F').resize(size, Image.Resampling.BOX).point(
-                    lambda x: x * (step * step * 4)).convert('L')
+                    lambda x: x * (step * sy * 4)).convert('L')
             hot.paste(ink, pos)
             base = reduce(_limit(stripe, cap, values)[:4], 'CMYK')
         after.paste(base, pos)
         for i, plate in enumerate(others):
             plate.paste(reduce(stripe[i+4], 'L'), pos)
     e.checkpoint()
+    if target != (tw, th):
+        original = original.resize(target,Image.Resampling.BOX)
+        after = after.resize(target,Image.Resampling.BOX)
+        others = [channel.resize(target,Image.Resampling.BOX) for channel in others]
+        hot = hot.convert('F').resize(target,Image.Resampling.BOX).point(
+            lambda x:x*4*tw*th/(target[0]*target[1])).convert('L')
     for img in (original, after):
         if profile:
             img.info['icc_profile'] = profile
     before_rgb = e.convert(original, 'RGB')
-    after_rgb = e.convert(after, 'RGB')
+    after_rgb = e.convert(after, 'RGB') if over else before_rgb
     highlight = ImageOps.grayscale(before_rgb).convert('RGB')
     highlight.paste((255, 31, 78), mask=hot)
     names = ['Превышения', 'До коррекции', 'После коррекции', 'C  ·  Голубой',
@@ -200,9 +218,10 @@ def _proof(data, limit):
     peaktext = f'{100*peak/top:.2f}'.replace('.', ',')
     endtext = f'{100*min(cap,peak)/top:.2f}'.replace('.', ',')
     stats = f'Пик   {peaktext}%  →  {endtext}%'
+    before_bytes = _pack(before_rgb)
     return [detail, f'{width} × {height} px  ·  {16 if top==65535 else 8} бит', warning,
             stats, f'Выше лимита  ·  {pcttext}% площади', str(over), '|'.join(names),
-            _pack(highlight), _pack(before_rgb), _pack(after_rgb),
+            _pack(highlight,True), before_bytes, _pack(after_rgb) if over else before_bytes,
             *(_pack(ImageOps.invert(ch)) for ch in [*original.split(), *others])]
 
 
@@ -213,7 +232,12 @@ def _inspect(encoded, limit, dpi, stamp):
         return _proof(data, limit)
 
 
-def _save(src, limit, dpi, target):
+def _stamp(path):
+    stat=path.stat()
+    return f'{stat.st_size}-{stat.st_mtime_ns}'
+
+
+def _save(src, limit, dpi, target, stamp):
     if target.suffix.lower() not in ('.tif', '.tiff'):
         raise ValueError('Укажите расширение .tif или .tiff.')
     if target.exists() and target.samefile(src.path):
@@ -230,10 +254,12 @@ def _save(src, limit, dpi, target):
                     if writer is None:
                         writer = bitmapexport._Tiff(f, len(src.pages)>1 or
                                                    im.width*im.height*im.bands*(1 if top==255 else 2)>3900000000)
-                    corrected = _limit(im, top * limit // 100)
-                    writer.append(corrected, 'CMYK', alpha, profile)
-                    del corrected, im, data
+                    cap=top * limit // 100
+                    writer.append(im, 'CMYK', alpha, profile, lambda stripe:_limit(stripe,cap))
+                    del im, data
         e.checkpoint()
+        if _stamp(src.path)!=stamp:
+            raise ValueError('Файл изменился во время обработки. Проверьте его заново.')
         staged.replace(target)
     return [len(src.pages)]
 
@@ -246,15 +272,14 @@ def handle(fields):
     e._active = True
     try:
         src = e.Source.parse(encoded)
-        meta = src.path.stat()
-        stamp = f'{meta.st_size}-{meta.st_mtime_ns}'
+        stamp = _stamp(src.path)
         e.checkpoint()
         if action == 'view':
             return [stamp, *_inspect(encoded, limit, dpi, stamp)]
         if action == 'save':
             if stamp != fields[6]:
                 raise ValueError('Файл изменился. Откройте проверку заново.')
-            return _save(src, limit, dpi, Path(e.unpack(fields[5])))
+            return _save(src, limit, dpi, Path(e.unpack(fields[5])), stamp)
         raise ValueError('Неизвестный режим контроля покрытия.')
     finally:
         e._active = False

@@ -22,12 +22,13 @@ internal class PrintDialog : Form
         AutoScaleMode=AutoScaleMode.None;
         ClientSize=new Size(width,height);
         Shown+=(s,e)=>{
+            if(!WorkspaceView.MotionAllowed())return;
             int initial=Top,start=Environment.TickCount;
             var animation=new Timer{Interval=16};
             Top=initial+7;
             animation.Tick+=(sender,args)=>{
                 if(IsDisposed || !Visible) {animation.Dispose();return;}
-                double t=Math.Min(1,(Environment.TickCount-start)/145d);
+                double t=Math.Min(1,unchecked(Environment.TickCount-start)/145d);
                 Top=initial+(int)Math.Round(7*Math.Pow(1-t,3));
                 if(t>=1) animation.Dispose();
             };

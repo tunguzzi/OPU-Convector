@@ -52,6 +52,30 @@ def color_name(im):
     return "RGB"
 
 
+@lru_cache(maxsize=12)
+def _pdf_units(path, size, stamp):
+    # PDFium returns coordinates, ignoring the page's physical unit. Read
+    # just the page dictionaries once, including for mixed-size documents.
+    # Never keep a file handle or a reader with its source streams in cache.
+    try:
+        with path.open('rb') as stream:
+            doc = PdfReader(stream)
+            return tuple(float(page.user_unit) for page in doc.pages)
+    except Exception:
+        # Some imperfect files are readable only by PDFium. Preserve the
+        # existing import path for those files.
+        return ()
+
+
+def pdf_unit(path, index):
+    stat = path.stat()
+    units = _pdf_units(path, stat.st_size, stat.st_mtime_ns)
+    unit = units[index] if index < len(units) else 1.
+    if not 0 < unit <= 75000:
+        raise ValueError(f'Некорректный масштаб PDF на странице {index+1}.')
+    return unit
+
+
 def info(path):
     size = path.stat().st_size
     if is_pdf(path):
@@ -59,7 +83,8 @@ def info(path):
             if len(doc) < 1:
                 raise ValueError("В PDF нет страниц.")
             width, height = doc.get_page_size(0)
-            return "PDF", size, len(doc), f"{width/POINTS:.1f} × {height/POINTS:.1f} мм", "—"
+            unit = pdf_unit(path,0)
+            return "PDF", size, len(doc), f"{width*unit/POINTS:.1f} × {height*unit/POINTS:.1f} мм", "—"
     if tiffio.matches(path):
         page=tiffio.describe(path)
         return 'TIFF',size,page.count,f"{page.width} × {page.height} px",page.model
@@ -80,6 +105,15 @@ class Source:
     rotations: dict = field(default_factory=dict)
 
     settings: object = None
+    original_name: str = ''
+
+    @property
+    def name(self):
+        return self.original_name or self.path.name
+
+    @property
+    def stem(self):
+        return Path(self.name).stem
 
     def angle(self, index):
         return self.rotations.get(index, 0)
@@ -89,9 +123,12 @@ class Source:
         line, _, params = line.partition("|")
         encoded, kind, pages, *extra = line.split(":")
         indices = [int(n) for n in pages.split(",")]
-        key, angles = extra if extra else ("0", "")
+        key, angles = extra[:2] if extra else ("0", "")
+        # Imported artwork uses an intermediate PDF or TIFF, but the operator
+        # only sees the original basename in proofs, warnings and job reports.
+        name = Path(unpack(extra[2])).name if len(extra)>2 else ""
         rotations = dict(zip(indices, map(int, angles.split(",")))) if angles else {}
-        return cls(Path(unpack(encoded)), indices, kind == "PDF", key, rotations, Options.parse(params) if params else None)
+        return cls(Path(unpack(encoded)), indices, kind == "PDF", key, rotations, Options.parse(params) if params else None, name)
 
 
 @dataclass
@@ -256,7 +293,8 @@ def render(source, index, opt, preview=False):
             if angle % 180:
                 pw, ph = ph, pw
             a,b,c,d = pdf_box(page) if opt.trim else (0,0,1,1)
-            physical = pw*(c-a)/POINTS, ph*(d-b)/POINTS
+            unit = pdf_unit(source.path,index)
+            physical = pw*(c-a)*unit/POINTS, ph*(d-b)*unit/POINTS
             w, h, dw, dh = opt.geometry(*physical)
             scale = (1050/max(w,h) if preview else 300/25.4) * max(dw/(pw*(c-a)), dh/(ph*(d-b)))
             scale = min(scale, math.sqrt(MAX_PIXELS/(pw*ph)), 32000/max(pw,ph))
@@ -330,8 +368,20 @@ def pdf_stream(writer, data, **props):
     return writer._add_object(obj)
 
 
-def add_image(writer, profiles, im, w, h, quality):
-    page = writer.add_blank_page(width=w*POINTS, height=h*POINTS)
+def output_page(writer, w, h, form):
+    # A page may be at most 14,400 units per side. Forms are placed inside a
+    # parent sheet, whose own UserUnit must be the only scale applied there.
+    unit = 1 if form else max(1, math.ceil(max(w,h) / 5080))
+    scale = POINTS / unit
+    page = writer.add_blank_page(width=w*scale, height=h*scale)
+    if unit > 1:
+        writer.pdf_header = '%PDF-1.7'
+        page[Name('/UserUnit')] = NumberObject(unit)
+    return page, scale
+
+
+def add_image(writer, profiles, im, w, h, quality, form=False):
+    page, scale = output_page(writer, w, h, form)
     if im.mode not in profiles:
         profiles[im.mode] = pdf_stream(writer, PROFILE[im.mode], N=NumberObject(len(im.getbands())))
     space = ArrayObject([Name("/ICCBased"), profiles[im.mode]])
@@ -348,11 +398,11 @@ def add_image(writer, profiles, im, w, h, quality):
                      Width=NumberObject(im.width), Height=NumberObject(im.height),
                      ColorSpace=space, BitsPerComponent=NumberObject(8), Filter=Name(codec), **extra)
     page[Name("/Resources")] = DictionaryObject({Name("/XObject"): DictionaryObject({Name("/Image1"): ref})})
-    command = f"q {w*POINTS:.6f} 0 0 {h*POINTS:.6f} 0 0 cm /Image1 Do Q\n"
+    command = f"q {w*scale:.6f} 0 0 {h*scale:.6f} 0 0 cm /Image1 Do Q\n"
     page[Name("/Contents")] = pdf_stream(writer, command.encode("ascii"))
 
 
-def add_original(writer, page, opt, crop=None):
+def add_original(writer, page, opt, crop=None, form=False):
     if page.rotation and (opt.width or crop is not None):
         owner = PdfWriter()
         page = owner.add_page(page)
@@ -373,9 +423,10 @@ def add_original(writer, page, opt, crop=None):
     unit = page.user_unit
     width, height = float(rect.width)*unit/POINTS, float(rect.height)*unit/POINTS
     w, h, dw, dh = opt.geometry(width, height)
-    output = writer.add_blank_page(width=w*POINTS, height=h*POINTS)
+    output, scale = output_page(writer, w, h, form)
+    unit *= scale / POINTS
     matrix = (Transformation().translate(-float(rect.left), -float(rect.bottom))
-              .scale(dw / width * unit, dh / height * unit).translate((w-dw)*POINTS/2, (h-dh)*POINTS/2))
+              .scale(dw / width * unit, dh / height * unit).translate((w-dw)*scale/2, (h-dh)*scale/2))
     output.merge_transformed_page(page, matrix)
 
 
@@ -429,7 +480,7 @@ def checkpoint(src=None, finished=False):
         raise InterruptedError("Операция отменена")
     if src is not None:
         _done += int(finished)
-        print("progress", pack(src.path.name), _done, _total, sep="\t", flush=True)
+        print("progress", pack(src.name), _done, _total, sep="\t", flush=True)
 
 
 def save_pdf(sources, opt, destination):
@@ -516,7 +567,7 @@ def result_name(stem, opt, part=None, wide_suffix=""):
 
 def jobs(sources, opt, mode):
     if mode == "merge":
-        name = result_name(sources[0].path.stem, opt) if opt.cfg.get("mode") in ("digital", "grid") else "Документ"
+        name = result_name(sources[0].stem, opt) if opt.cfg.get("mode") in ("digital", "grid") else "Документ"
         yield name, sources
     else:
         for src in sources:
@@ -525,9 +576,9 @@ def jobs(sources, opt, mode):
                 for index, page in enumerate(src.pages, 1):
                     suffix = f"_{page+1:03}" if len(src.pages)>1 or mode=="split" else ""
                     part = index if len(src.pages)>1 else None
-                    yield result_name(src.path.stem, local, part, suffix), [replace(src, pages=[page])]
+                    yield result_name(src.stem, local, part, suffix), [replace(src, pages=[page])]
             else:
-                yield result_name(src.path.stem, local), [src]
+                yield result_name(src.stem, local), [src]
 
 
 def export(sources, opt, mode, dest, folder, report=False, retry=None):
@@ -551,7 +602,7 @@ def export(sources, opt, mode, dest, folder, report=False, retry=None):
             target = root/(name+"."+ext) if folder else dest
             if folder:
                 suffix = 2
-                while target.exists() or str(target).casefold() in reserved:
+                while str(target).casefold() in reserved or target.exists():
                     target = root/f"{name} ({suffix}).{ext}"
                     suffix += 1
             if target.exists() and any(target.samefile(src.path) for src in sources):
@@ -560,13 +611,19 @@ def export(sources, opt, mode, dest, folder, report=False, retry=None):
             tmp = Path(staging)/f"{len(tasks)}.{ext}"
             tasks.append((tmp,target))
             return tmp
-        failed, retry_ids, written = [], [], []
+        failed, retry_ids, written, batches = [], [], [], []
+        def failure(index, label, error):
+            reason = ' '.join(str(error).splitlines()) or type(error).__name__
+            failed.append(label+' — '+reason)
+            retry_ids.append(str(index))
+
         for job_index,(name,group) in enumerate(plan):
             if retry is not None and job_index not in retry:
                 continue
             first = len(tasks)
             source=group[0]
-            caption=source.path.name+'  ·  стр. '+','.join(str(v+1) for v in source.pages)
+            caption=source.name+'  ·  стр. '+','.join(str(v+1) for v in source.pages)
+            label=caption if report else name
             try:
                 # Merge consumes global roll positions. Each artwork keeps its own settings.
                 local=opt if mode=="merge" else (group[0].settings or opt)
@@ -597,29 +654,38 @@ def export(sources, opt, mode, dest, folder, report=False, retry=None):
                     tmp.unlink(missing_ok=True)
                     reserved.discard(str(target).casefold())
                 del tasks[first:]
-                failed.append((caption if report else name)+' — '+(' '.join(str(error).splitlines()) or type(error).__name__))
-                retry_ids.append(str(job_index))
+                failure(job_index, label, error)
             finally:
-                if report:
-                    written.extend(caption+'   →   '+target.name for _,target in tasks[first:])
+                if len(tasks)>first:
+                    batches.append((job_index, label, tasks[first:]))
         checkpoint()
-        moved = []
-        try:
-            for tmp, target in tasks:
-                if folder and target.exists():
-                    raise FileExistsError(target)
-                if folder:
-                    tmp.rename(target)
-                else:
-                    tmp.replace(target)
-                moved.append(target)
-        except Exception:
-            for path in moved:
-                path.unlink(missing_ok=True)
-            raise
+        count = 0
+        # A banner's pieces form one retry unit. If the destination changed
+        # during rendering, roll back only this unit and keep completed jobs.
+        for job_index, label, outputs in batches:
+            moved = []
+            try:
+                for tmp, target in outputs:
+                    if folder and target.exists():
+                        raise FileExistsError(f'Файл уже существует: {target.name}')
+                    if folder:
+                        tmp.rename(target)
+                    else:
+                        tmp.replace(target)
+                    moved.append(target)
+            except OSError as error:
+                for path in moved:
+                    path.unlink(missing_ok=True)
+                if not folder or mode not in ('batch','split'):
+                    raise
+                failure(job_index, label, error)
+            else:
+                count += len(moved)
+                if report:
+                    written.extend(label+'   →   '+target.name for target in moved)
     if report:
-        return [str(len(tasks)), "\n".join(failed), "\n".join(written), ','.join(retry_ids)]
-    return [str(len(tasks)), "\n".join(failed)] if failed else [str(len(tasks))]
+        return [str(count), "\n".join(failed), "\n".join(written), ','.join(retry_ids)]
+    return [str(count), "\n".join(failed)] if failed else [str(count)]
 
 
 def archive(source, opt, separate, dest):
@@ -632,7 +698,7 @@ def archive(source, opt, separate, dest):
         root = Path(stage)
         output = root / "output.rar"
         files = []
-        prefix = source.path.stem[:90].rstrip(" .") or "Документ"
+        prefix = source.stem[:90].rstrip(" .") or "Документ"
         if separate:
             for index, n in enumerate(source.pages, 1):
                 part = index if len(source.pages)>1 else None
@@ -657,61 +723,48 @@ def cached_preview(fields, stamps):
     return production.report('preview',[Source.parse(item) for item in fields[2:]],Options.parse(fields[1]))
 
 
-def import_one(path,member=True,identify=None):
-    import officeimport
-    with path.open('rb') as f:header=f.read(16)
-    kind=officeimport.detect(path,header)
+def import_one(path,member=True):
+    import officeimport, vectorimport
+    with path.open('rb') as f:header=f.read(4096)
+    if header[4:8]==b'ftyp':
+        import photoimport
+        kind=photoimport.detect(path,header)
+        if kind:
+            return photoimport.render(path,kind,info,member)
+    kind=vectorimport.detect(path,header)
+    if kind:
+        return vectorimport.render(path,kind,info,member)
+    kind=officeimport.detect(path,header[:16])
     if kind:
         return officeimport.render(path,kind,info,member)
     if not member:
         if header.startswith((b"PK\x03\x04", b"PK\x05\x06", b"7z\xbc\xaf\x27\x1c")):
-            return archives.import_packed(path,identify or import_one,header.startswith(b"7z"))
+            return archives.import_packed(path,import_one,header.startswith(b"7z"))
         if header.startswith(archives.SIGNATURE):
-            return archives.read(path,identify or import_one)
+            return archives.read(path,import_one)
     return [str(path), *info(path)]
 
 
 def retry_members(path, members):
-    """Re-open only the failed member slots. Containers can contain duplicate names."""
-    import shutil
-    requested=set(members)
+    """Retry only previously failed slots, never an unrelated replacement file."""
+    requested = set(members)
     if not requested or not all(item.partition('|')[0].isdecimal() and item.partition('|')[2] for item in requested):
         raise ValueError('Проверьте список файлов архива.')
-    def selected(file):
-        if file.parent.name+'|'+file.name in requested:
-            return import_one(file)
-        # Solid archives require decoding preceding bytes. Never import those
-        # files again or leave an additional copy in the temporary directory.
-        file.unlink(missing_ok=True)
-        return [str(file),'SKIP','','','','']
-    flat=import_one(path,False,selected)
-    result=[]
-    roots=set()
-    for pos in range(0,len(flat),6):
-        file=Path(flat[pos])
-        root=file.parent.parent
-        if root.parent!=archives.ROOT or not root.name.startswith('imports-'):
-            raise ValueError('Формат изменился. Откройте архив заново.')
-        roots.add(root)
-        label=flat[pos+5]
-        name=label.split('|',3)[1] if label.startswith('@') else file.name
-        key=file.parent.name+'|'+name
-        if key in requested and flat[pos+1]!='SKIP':
-            requested.remove(key)
-            result.extend(flat[pos:pos+6])
-    if requested:
-        for root in roots:
-            shutil.rmtree(root,ignore_errors=True)
-        raise ValueError('Состав или порядок файлов архива изменился. Добавьте исправленные макеты отдельно.')
-    if not any(k!='ERROR' for k in result[1::6]):
-        for root in roots:
-            shutil.rmtree(root,ignore_errors=True)
-    return result
+    with path.open('rb') as stream:
+        header = stream.read(16)
+    if header.startswith(archives.SIGNATURE):
+        return archives.read(path, import_one, requested)
+    if header.startswith((b"PK\x03\x04", b"PK\x05\x06", b"7z\xbc\xaf\x27\x1c")):
+        import officeimport
+        if not officeimport.detect(path, header):
+            return archives.import_packed(path, import_one, header.startswith(b'7z'), requested)
+    raise ValueError('Формат изменился. Откройте архив заново.')
+
 
 def handle(fields):
     global _active, _done, _total
     action = fields[0]
-    _active = action in ('export','archive','check','estimate')
+    _active = action in ('export','archive','check','check-folder','estimate')
     _done = 0
     if _active:
         pos={'archive':4,'export':5}.get(action,2)
@@ -744,7 +797,7 @@ def handle(fields):
         n=src.pages[0]
         size=production.inspect_page(src.path,src.path.stat().st_mtime_ns,src.pdf,n)[:2]
         return size
-    if action in ("preview", "check", "detail","estimate") and options.cfg:
+    if action in ("preview", "check", "check-folder","detail","estimate") and options.cfg:
         return production.report(action, [Source.parse(item) for item in fields[2:]], options)
     if action == "archive":
         return archive(Source.parse(fields[4]), options, fields[2]=="split", Path(unpack(fields[3])))
@@ -764,7 +817,8 @@ import fullres
 if __name__ == "__main__":
     for raw in sys.stdin.buffer:
         try:
-            result = handle(raw.decode("ascii").strip().split("\t"))
+            # Empty trailing fields are intentional for proof-only studio jobs.
+            result = handle(raw.decode("ascii").rstrip("\r\n").split("\t"))
             print("ok", *[pack(str(item)) for item in result], sep="\t", flush=True)
         except Exception as error:
             print("error", pack(str(error) or type(error).__name__), sep="\t", flush=True)

@@ -11,11 +11,10 @@ using System.Collections.Generic;
 
 internal sealed partial class MainWindow
 {
-    private Dictionary<string,decimal>[] pressMemory={new Dictionary<string,decimal>(),new Dictionary<string,decimal>()};
     private void OpenPress(bool book)
     {
         if(State.Wide || State.Current==null || ui.Busy)return;
-        using(var form=new PressDialog(State,book,previewProcessor,ui.Primary,pressMemory[book?1:0]))
+        using(var form=new PressDialog(State,book,previewProcessor,ui.Primary,State.PressMemory[book?1:0]))
         {
             if(form.ShowDialog(this)!=DialogResult.OK || form.Output==null)return;
             Save(null,false,form.Output);
@@ -286,7 +285,7 @@ internal sealed class SheetProof:Control
         turn.Stop();
         if(layout!=mode) ResetView();
         vertical=leftRight;side=pos;mode=layout;
-        if(flip && mode==0 && images[1]!=null && zoom==1)
+        if(flip && WorkspaceView.MotionAllowed() && mode==0 && images[1]!=null && zoom==1)
         {
             start=Environment.TickCount;
             turn.Start();

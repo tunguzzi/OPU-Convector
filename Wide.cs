@@ -60,7 +60,7 @@ internal sealed partial class WorkspaceView
     {
         float old=Zoom;
         float diff=DesiredZoom-Zoom;
-        if(Math.Abs(diff)>.002f) { Zoom+=diff*FluidStep(36); Animating=true; }
+        if(!Still && Math.Abs(diff)>.002f) { Zoom+=diff*FluidStep(36); Wake(); }
         else Zoom=DesiredZoom;
         if(Zoom!=old) Pan=new PointF(anchor.X+(Pan.X-anchor.X)*Zoom/old,anchor.Y+(Pan.Y-anchor.Y)*Zoom/old);
     }
@@ -132,6 +132,7 @@ internal sealed partial class WorkspaceView
             else Label(f.Size,208,y-9,80,14,Blend(bg,Quiet,opacity));
             Label(f.DisplayType+"    ·    "+(f.TotalPages>1 ? f.Pages.Length+" стр." : f.Detail),56,y+11,State.Roll?156:220,13,subtle);
         }
+        SelectionRail();
         if (State.Files.Count>6)
         {
             int h=Math.Max(22,338*6/State.Files.Count);
@@ -252,13 +253,6 @@ internal sealed partial class WorkspaceView
             }
         }
     }
-    private void WideArea()
-    {
-        PanelIn(WideList,0);
-        PanelIn(WideBoard,25);
-        PanelIn(Sidebar,45);
-        PanelIn(WideFooter,67);
-    }
     private void WideBoard()
     {
         Box(322,119,740,591,Panel,13,Edge);
@@ -313,12 +307,19 @@ internal sealed partial class WorkspaceView
         else if(State.Multi) ToggleAtFooter();
         else if(State.Separate) Label("Части в отдельных PDF",271,758,317,15,Quiet);
         else if(State.Mixed) Label("Разные форматы   ·   "+State.OutputCount+" файлов",271,758,317,15,Quiet);
-        string statusLine=clock-statusTime<4200 || Busy?Status:"";
+        int age=unchecked(clock-statusTime);
+        string statusLine=age<4200 || Busy?Status:"";
 
         string message=!string.IsNullOrEmpty(statusLine)?statusLine:Warning;
         if(string.IsNullOrEmpty(message) && !State.Roll && State.Setup.On("eyes") && !HideEye)
             message="Всего "+Targets.Count(a=>a.Key.StartsWith("g"))+"   ·   "+EyeCounts;
-        Label(message??"",601,758,490,15,Accent);
+        float amount=1;
+        if(!Busy && !Still && !string.IsNullOrEmpty(statusLine))
+        {
+            amount=Math.Min(Fade(statusTime,170),Math.Max(0,(4200-age)/200f));
+            if(age>=4000)Wake(30);
+        }
+        Label(message??"",601,758+(int)(5*(1-amount)),490,15,Blend(Panel,Accent,amount));
         if (!string.IsNullOrEmpty(Warning)) Area("warning",599,737,490,42);
         Button("save",Busy?"Обработка…":State.Roll?"Сохранить рулон в PDF":State.Separate?"Сохранить в папку":State.Mixed?"Сохранить все":"Сохранить "+State.OutputFormat,1101,736,303,true,active && !Busy);
     }
@@ -327,7 +328,7 @@ internal sealed partial class WorkspaceView
         Area("merge",272,734,316,47);
         float u=Transition("merge",State.Merge,150);
         Box(275,745,48,25,Blend(Edge,Primary,u),12,Blend(Edge,Accent,Light("merge")));
-        Box(278+u*23,748,19,19,White,9);
+        ToggleThumb(278,748,19,23,u);
         Label("Объединить в один файл",333,758,259,16);
     }
     private void SortMark()

@@ -10,6 +10,7 @@ import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parent
+UNRAR = ROOT / "UnRAR64.dll"
 LIMIT = 8 * 1024**3
 RESERVE = 128 * 1024**2
 SIGNATURE = b"Rar!\x1a\x07"
@@ -48,8 +49,21 @@ def record(rows, path, identify):
         rows.extend(meta if len(meta)==6 else [str(path), *meta])
 
 
-def finish(root, rows):
+def selected(wanted, slot, name):
+    """Keep the original slot as well as the basename when retrying duplicates."""
+    if wanted is None:
+        return True
+    key = f'{slot}|{name}'
+    if key not in wanted:
+        return False
+    wanted.remove(key)
+    return True
+
+
+def finish(root, rows, wanted):
     checkpoint()
+    if wanted:
+        raise ValueError('Состав или порядок файлов архива изменился. Добавьте исправленные макеты отдельно.')
     if not rows:
         raise ValueError('В архиве нет доступных изображений или PDF.')
     if all(fmt == 'ERROR' for fmt in rows[1::6]):
@@ -67,7 +81,7 @@ def check(code):
     raise ValueError(f"Ошибка чтения RAR ({code}). Проверьте целостность архива.")
 
 
-def read(path, identify):
+def read(path, identify, wanted=None):
     checkpoint()
     # Receive bytes only. No path, link, stream name or permission from RAR
     # is ever handed to the OS for extraction.
@@ -89,7 +103,7 @@ def read(path, identify):
                     ('comment', p), ('misc', u*5), ('hash', c.c_char*32), ('redirection', u),
                     ('rest', c.c_byte*4096)]
 
-    lib = c.WinDLL(str(ROOT / "UnRAR64.dll"))
+    lib = c.WinDLL(str(UNRAR))
     lib.RAROpenArchiveEx.argtypes = [c.POINTER(Archive)]
     lib.RAROpenArchiveEx.restype = p
     lib.RARReadHeaderEx.argtypes = [p, c.POINTER(Header)]
@@ -150,6 +164,10 @@ def read(path, identify):
             name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', Path(header.name).name).strip(" .")
             if not name or os.path.isreserved(name):
                 name = f"Макет_{index+1}"
+            name = name[:108].rstrip(' .')
+            if not selected(wanted, index, name):
+                check(lib.RARProcessFileW(handle, 0, None, None))
+                continue
             item = root / str(index)
             item.mkdir()
             raw = item / 'data.bin'
@@ -163,11 +181,11 @@ def read(path, identify):
             target = None
             if remaining:
                 check(12)
-            result = item / name[:108].rstrip(' .')
+            result = item / name
             if result != raw:
                 raw.rename(result)
             record(rows, result, identify)
-        return finish(root, rows)
+        return finish(root, rows, wanted)
     except Exception:
         if root:
             shutil.rmtree(root, ignore_errors=True)
@@ -267,23 +285,32 @@ def _create(files, dest):
     return "store"
 
 
-def import_packed(path, identify, seven):
+def import_packed(path, identify, seven, wanted=None):
     """Stream members into isolated files. Never trust a member's path."""
     import zipfile
     checkpoint()
     root = Path(tempfile.mkdtemp(dir=ROOT, prefix="imports-"))
     members = []
     remaining = LIMIT
+    slot = 0
+
+    def member(filename):
+        nonlocal slot
+        checkpoint()
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', filename.replace('\\', '/').split('/')[-1]).strip(' .')
+        if not name or (hasattr(os.path, 'isreserved') and os.path.isreserved(name)):
+            name = 'Макет'
+        name = name[:108].rstrip(' .')
+        index = slot
+        slot += 1
+        if selected(wanted, index, name):
+            return Member(index, name)
 
     class Member:
-        def __init__(self, filename):
-            checkpoint()
-            name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', filename.replace('\\', '/').split('/')[-1]).strip(' .')
-            if not name or (hasattr(os.path, 'isreserved') and os.path.isreserved(name)):
-                name = 'Макет'
-            folder = root / str(len(members))
+        def __init__(self, index, name):
+            folder = root / str(index)
             folder.mkdir()
-            self.path = folder / name[:108].rstrip(' .')
+            self.path = folder / name
             self.error = None
             self.file = self.path.open("x+b")
             members.append(self)
@@ -316,11 +343,17 @@ def import_packed(path, identify, seven):
     try:
         if seven:
             import py7zr
-            from py7zr.io import WriterFactory
+            from py7zr.io import NullIO, WriterFactory
+
+            class Skip(NullIO):
+                # Solid blocks still require decompression of earlier members.
+                def write(self, data):
+                    checkpoint()
+                    return len(data)
 
             class Files(WriterFactory):
                 def create(self, filename):
-                    return Member(filename)
+                    return member(filename) or Skip()
 
             # A file object also keeps extraction serial, so all members share
             # one byte budget even in a 7z with independent compressed blocks.
@@ -330,19 +363,25 @@ def import_packed(path, identify, seven):
                 items = arc.list()
                 total = sum(f.uncompressed or 0 for f in items)
                 check_limits(len(items), total)
-                check_space(total)
+                if wanted is None:
+                    check_space(total)
                 arc.extractall(factory=Files())
         else:
             with zipfile.ZipFile(path, metadata_encoding='cp866') as arc:
                 items = arc.infolist()
                 total = sum(f.file_size for f in items)
                 check_limits(len(items), total)
-                check_space(total)
+                if wanted is None:
+                    check_space(total)
                 for f in items:
                     if f.is_dir() or not f.file_size:
                         continue
-                    out = Member(f.filename)
+                    out = member(f.filename)
+                    if out is None:
+                        continue
                     try:
+                        if wanted is not None:
+                            check_space(f.file_size)
                         if f.flag_bits & 1:
                             out.error = 'Файл защищён паролем.'
                             continue
@@ -360,7 +399,7 @@ def import_packed(path, identify, seven):
                 rows.extend([str(f.path), 'ERROR', '', '', f.error, ''])
             else:
                 record(rows, f.path, identify)
-        return finish(root, rows)
+        return finish(root, rows, wanted)
     except Exception:
         for f in members:
             f.close()

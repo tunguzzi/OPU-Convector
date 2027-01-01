@@ -52,7 +52,7 @@ internal partial class Input
                 ImportMethod=converted?doc[2]:null,ImportWarning=converted?doc[3]:null,
                 FilePath = info[i], Origin = path, Type = info[i+1], Size = size,
                 Pages = Enumerable.Range(0, pages).ToArray(), TotalPages = pages,
-                Detail = info[i+4].Replace(".", ","), Color = converted?"—":info[i+5]
+                Detail = info[i+4].Replace(".", ","), Color = converted?(info[i+1]=="TIFF"?"RGB":"—"):info[i+5]
             };
         }
     }
@@ -67,7 +67,8 @@ internal partial class Input
     internal string Serialize(int page = -1)
     {
         var chosen=page<0 ? Pages : new[]{Pages[page]};
-        return Processor.Encode(FilePath)+":"+Type+":"+string.Join(",",chosen)+":"+Id+":"+string.Join(",",chosen.Select(Rotation));
+        return Processor.Encode(FilePath)+":"+Type+":"+string.Join(",",chosen)+":"+Id+":"+string.Join(",",chosen.Select(Rotation))
+            +(ImportedName==null ? "" : ":"+Processor.Encode(ImportedName));
     }
 
     internal Input Exclude(int page)

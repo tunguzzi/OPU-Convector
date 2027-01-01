@@ -9,11 +9,10 @@ using System.Threading.Tasks;
 
 internal sealed partial class MainWindow
 {
-    private readonly Dictionary<string,decimal> mixedMemory = new Dictionary<string,decimal>();
     private void OpenMixed()
     {
         if(State.Wide || State.Current==null || ui.Busy) return;
-        using(var form=new MixedDialog(State,previewProcessor,ui.Primary,mixedMemory))
+        using(var form=new MixedDialog(State,previewProcessor,ui.Primary,State.MixedMemory))
             if(form.ShowDialog(this)==DialogResult.OK && form.Output!=null)
                 Save(null,false,form.Output);
     }

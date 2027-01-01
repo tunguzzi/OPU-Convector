@@ -45,7 +45,8 @@ def _source(path,stamp,index,angle,pdf):
                 page.close()
         if angle%180:
             pw,ph=ph,pw
-        return mask,pw/e.POINTS,ph/e.POINTS
+        unit=e.pdf_unit(path,index)
+        return mask,pw*unit/e.POINTS,ph*unit/e.POINTS
     if e.tiffio.matches(path):
         image,(pw,ph)=e.tiffio.read(path,index,LIMIT,LIMIT*LIMIT)
     else:

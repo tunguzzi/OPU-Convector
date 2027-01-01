@@ -117,7 +117,7 @@ internal sealed class Processor : IDisposable
         {
             if (closed) throw new ObjectDisposedException("OPU");
             Start();
-            bool track=owner==null && (fields[0]=="ink" || fields[0]=="studio" || fields[0]=="info" || fields[0]=="export" || fields[0]=="check" || fields[0]=="estimate" || fields[0]=="archive");
+            bool track=owner==null && (fields[0]=="ink" || fields[0]=="studio" || fields[0]=="info" || fields[0]=="export" || fields[0]=="check" || fields[0]=="check-folder" || fields[0]=="estimate" || fields[0]=="archive");
             if(track)
             {
                 File.Delete(Path.Combine(directory,"cancel.job"));

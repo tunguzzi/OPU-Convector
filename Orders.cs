@@ -26,6 +26,10 @@ internal partial class Input
 
 internal partial class Job
 {
+    // Press choices belong to this order. Undoing a restore recovers the
+    // previous order with its own sheet settings and per-file quantities.
+    internal Dictionary<string,decimal>[] PressMemory={new Dictionary<string,decimal>(),new Dictionary<string,decimal>()};
+    internal Dictionary<string,decimal> MixedMemory=new Dictionary<string,decimal>();
     internal Job OrderSettings(Input file)
     {
         Job settings;
@@ -184,7 +188,7 @@ internal sealed class WorkspaceOrder
     internal static void Save(string destination,Job job,Dictionary<string,decimal>[] press,
         Dictionary<string,decimal> mixed,Action check,Action<string,int,int> report)
     {
-        Check(job.Files.Count>0 && job.Files.Count<=10000);
+        Check(job.Files.Count>0 && job.Files.Count<=10000 && job.PageCount<=1000000);
         var paths=job.Files.Select(f=>f.Origin).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if(paths.Contains(destination,StringComparer.OrdinalIgnoreCase))
             throw new InvalidDataException("Выберите отдельное имя для заказа. Перезаписывать исходники нельзя.");
@@ -237,6 +241,7 @@ internal sealed class WorkspaceOrder
                     writer.Write(settings.Setup.Positions.TryGetValue(seam,out value)?Ratios(value):"");
                 }
                 var coords=marks["p"+file.Id].Concat(marks["g"+file.Id]).ToArray();
+                Check(coords.Length<=300000);
                 writer.Write(coords.Length);
                 foreach(var entry in coords)
                 {
@@ -348,11 +353,33 @@ internal sealed class WorkspaceOrder
         return order;
     }
 
+    // Match only the operator's explicit selection. A single renamed item can
+    // be inferred after resolving the other names. Restore checks its bytes
+    // against the original before applying anything to the workspace.
+    internal string[] MatchSources(string[] paths)
+    {
+        var result=new string[Sources.Count];
+        var names=paths.ToLookup(Path.GetFileName,StringComparer.OrdinalIgnoreCase);
+        var missing=Sources.Count;
+        var used=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var group in Enumerable.Range(0,Sources.Count).GroupBy(i=>Sources[i].Name,StringComparer.OrdinalIgnoreCase))
+        {
+            if(group.Count()!=1 || names[group.Key].Count()!=1)continue;
+            result[group.First()]=names[group.Key].First();
+            used.Add(result[group.First()]);
+            missing--;
+        }
+        if(missing==1 && paths.Length==Sources.Count)
+            result[Array.IndexOf(result,null)]=paths.First(p=>!used.Contains(p));
+        return result;
+    }
+
     internal Job Restore(string[] paths,Func<string,List<Input>> import,List<string> differences,
         Action check,Action<string,int,int> report)
     {
         Check(paths.Length==Sources.Count);
-        var loaded=new List<List<Input>>();
+        var requests=rows.ToLookup(row=>row.Source);
+        var matched=new Dictionary<Item,Input>();
         for(int i=0;i<paths.Length;i++)
         {
             check();
@@ -362,36 +389,187 @@ internal sealed class WorkspaceOrder
                 differences.Add(Sources[i].Name+"  →  "+name+"  ·  содержимое изменилось");
             var list=import(path);
             if(list.Count==0)throw new InvalidDataException("Не удалось открыть «"+name+"».");
-            loaded.Add(list);
+            // An archive may contain several different designs called e.g.
+            // "front.pdf". Only move by name if both sides have one such
+            // member. Repeating the same source intentionally remains valid.
+            var bySlot=list.ToDictionary(MemberOf);
+            var byName=list.ToLookup(f=>f.Name);
+            foreach(var group in requests[i].GroupBy(row=>row.Name))
+            {
+                var candidates=byName[group.Key];
+                var single=group.Select(r=>r.Member).Distinct().Take(2).Count()==1;
+                Input replacement=null;
+                if(single)
+                {
+                    if(list.Count==1 && group.Key==Sources[i].Name && list[0].Name==name)
+                        replacement=list[0]; // A renamed stand-alone source.
+                    else if(candidates.Count()==1)replacement=candidates.First();
+                }
+                foreach(var row in group)
+                {
+                    Input source;
+                    if(!bySlot.TryGetValue(row.Member,out source) || source.Name!=row.Name)
+                        source=replacement;
+                    if(source==null)
+                        throw new InvalidDataException("В архиве «"+name+"» не найден однозначный исходник «"+row.Name+"». Проверьте состав архива.");
+                    matched.Add(row,source);
+                }
+            }
         }
         var job=rows[selected].Settings.Copy();
         job.Roll=Roll;
+        job.PressMemory=Press.Select(p=>new Dictionary<string,decimal>(p)).ToArray();
+        job.MixedMemory=new Dictionary<string,decimal>(Mixed);
         foreach(var row in rows)
         {
             check();
-            var candidates=loaded[row.Source];
-            var source=candidates.Count==1 && row.Name==Sources[row.Source].Name ? candidates[0] :
-                candidates.Find(f=>f.Name==row.Name && MemberOf(f)==row.Member);
-            if(source==null)
-            {
-                var named=candidates.Where(f=>f.Name==row.Name).Take(2).ToList();
-                if(named.Count!=1)throw new InvalidDataException("В архиве не найден однозначный исходник «"+row.Name+"». Проверьте состав архива.");
-                source=named[0];
-            }
+            var source=matched[row];
             if(source.TotalPages<=row.Pages.Last())
                 throw new InvalidDataException(row.Name+" — отсутствует страница "+(row.Pages.Last()+1)+". Выберите исходный файл.");
             if(row.Total!=source.TotalPages || row.Kind!=source.DisplayType || row.Detail!=source.Detail)
                 differences.Add(row.Name+"  ·  "+row.Kind+", "+row.Detail+", стр. "+row.Total+
                     "  →  "+source.DisplayType+", "+source.Detail+", стр. "+source.TotalPages);
             var file=source.ForOrder(row.Pages,row.Angles);
-            job.Register(new[]{file},row.Settings);
+            if(!Wide && row.Mixed.Count>0)
+            {
+                decimal w=0,h=0;
+                Check(row.Mixed.TryGetValue("w",out w) && row.Mixed.TryGetValue("h",out h)
+                    && ((w==0 && h==0) || (w>=1 && h>=1)));
+            }
+            job.Register(new[]{file},row.Settings,true);
             job.Files.Add(file);
             foreach(var p in row.Marks)
                 job.Setup.Positions[p.Key.Substring(0,1)+file.Id+p.Key.Substring(1)]=p.Value;
-            foreach(var p in row.Mixed)Mixed[file.Id+":"+p.Key]=p.Value;
+            foreach(var p in row.Mixed)job.MixedMemory[file.Id+":"+p.Key]=p.Value;
         }
         job.Select(selected,page);
         for(int i=0;i<rows.Count;i++)if(rows[i].Selected)job.Selection.Add(job.Files[i].Id);
         return job;
+    }
+}
+
+internal sealed partial class MainWindow
+{
+    const string OrderFilter="Заказ ОПУ (*.opu)|*.opu";
+
+    private void CheckOrderCancel()
+    {
+        if(processor.Cancelled)throw new OperationCanceledException();
+    }
+
+    private async void SaveOrder()
+    {
+        if(ui.Busy || State.Current==null)return;
+        var job=State.Copy();
+        string destination;
+        using(var pick=new SaveFileDialog {Title="Сохранить настройки заказа без исходных макетов",
+            FileName=Path.GetFileNameWithoutExtension(job.Current.Name)+"_заказ.opu",DefaultExt="opu",
+            Filter=OrderFilter,OverwritePrompt=true,RestoreDirectory=true})
+        {
+            if(pick.ShowDialog(this)!=DialogResult.OK)return;
+            destination=pick.FileName;
+        }
+        if(job.Files.Concat(otherJob.Files).Any(f=>new[]{f.FilePath,f.Origin}.Contains(destination,StringComparer.OrdinalIgnoreCase))
+            || !string.Equals(Path.GetExtension(destination),".opu",StringComparison.OrdinalIgnoreCase))
+        {
+            MessageBox.Show(this,"Выберите отдельный файл заказа с расширением .opu.",Text);
+            return;
+        }
+        ui.Busy=true;
+        try
+        {
+            using(var work=new WorkProgress(this,ui,processor,"Сохраняю заказ",true))
+                await Task.Run(()=>WorkspaceOrder.Save(destination,job,job.PressMemory,job.MixedMemory,CheckOrderCancel,work.Report));
+            ui.Status="Сохранено  ·  "+Path.GetFileName(destination);
+        }
+        catch(OperationCanceledException){ui.Status="Сохранение отменено";}
+        catch(Exception ex){MessageBox.Show(this,ex.Message,"Не удалось сохранить заказ",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+        finally{ui.Busy=false;Invalidate();}
+    }
+
+    // Only read files chosen by the operator. Matching is by basename, with
+    // individual prompts for renamed files or sources with duplicate names.
+    private string[] PickOrderSources(WorkspaceOrder order,string directory)
+    {
+        var result=new string[order.Sources.Count];
+        if(result.Length>1)
+        {
+            using(var pick=new OpenFileDialog{Title="Выберите исходники заказа ("+result.Length+"). Можно выделить сразу несколько.",
+                InitialDirectory=directory,RestoreDirectory=true,Filter="Макеты, документы и архивы|*.*",Multiselect=true,
+                CheckFileExists=true,AddExtension=false})
+            {
+                if(pick.ShowDialog(this)!=DialogResult.OK)return null;
+                directory=Path.GetDirectoryName(pick.FileName);
+                result=order.MatchSources(pick.FileNames);
+            }
+        }
+        for(int i=0;i<result.Length;i++)
+        {
+            if(result[i]!=null)continue;
+            string name=order.Sources[i].Name;
+            using(var pick=new OpenFileDialog{Title="Исходник "+(i+1)+" из "+result.Length+"  ·  "+name,
+                InitialDirectory=directory,RestoreDirectory=true,Filter="Макеты, документы и архивы|*.*",CheckFileExists=true,AddExtension=false})
+            {
+                if(pick.ShowDialog(this)!=DialogResult.OK)return null;
+                directory=Path.GetDirectoryName(pick.FileName);
+                result[i]=pick.FileName;
+            }
+        }
+        return result;
+    }
+
+    private async void RestoreOrder(string path=null)
+    {
+        if(ui.Busy)return;
+        if(path==null)
+        {
+            using(var pick=new OpenFileDialog{Title="Открыть заказ",Filter=OrderFilter,RestoreDirectory=true,CheckFileExists=true})
+            {
+                if(pick.ShowDialog(this)!=DialogResult.OK)return;
+                path=pick.FileName;
+            }
+        }
+        ui.Busy=true;
+        var imports=new List<Input>();
+        bool applied=false;
+        try
+        {
+            bool wide=State.Wide;
+            var order=await Task.Run(()=>WorkspaceOrder.Read(path,wide));
+            var sources=PickOrderSources(order,Path.GetDirectoryName(path));
+            if(sources==null)return;
+            Job loaded;
+            var differences=new List<string>();
+            using(var work=new WorkProgress(this,ui,processor,"Восстанавливаю заказ",true))
+            {
+                loaded=await Task.Run(()=>order.Restore(sources,file=>{
+                    var list=Input.Load(processor,file,differences).ToList();
+                    imports.AddRange(list);
+                    return list;
+                },differences,CheckOrderCancel,work.Report));
+                CheckOrderCancel();
+            }
+            if(differences.Count>0)
+            {
+                var report=string.Join("\n",differences.Take(10));
+                if(differences.Count>10)report+="\nЕщё отличий — "+(differences.Count-10);
+                if(MessageBox.Show(this,report+"\n\nМакеты отличаются от сохранённого заказа. Применить настройки к этим файлам?",
+                    "Проверка исходников",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            }
+            Remember();
+            ui.State=loaded;
+            ui.SelectedObject=loaded.Roll?"p"+loaded.Current.Id+"_"+loaded.Current.Pages[loaded.Page]:"";
+            ui.Center();
+            applied=true;
+            RefreshPreview();
+            ui.Status="Заказ открыт  ·  "+loaded.Files.Count+" файлов";
+        }
+        catch(OperationCanceledException){ui.Status="Открытие отменено";}
+        catch(Exception ex){MessageBox.Show(this,ex.Message,"Не удалось открыть заказ",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+        finally
+        {
+            if(!applied && imports.Count!=0)await Task.Run(()=>processor.DiscardImports(imports));
+            ui.Busy=false;Invalidate();
+        }
     }
 }

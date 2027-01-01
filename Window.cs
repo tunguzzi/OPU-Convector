@@ -74,8 +74,8 @@ internal sealed partial class MainWindow : Form
         Bounds = Fit(area,.90);
         ui.Enter();
         frameTimer.Tick += (s,e) => {
-            if (!ui.Animating || closing || WindowState==FormWindowState.Minimized || !Visible) frameTimer.Stop();
-            else Invalidate();
+            if (!ui.Animating || closing || WindowState==FormWindowState.Minimized || !Visible || !Enabled) frameTimer.Stop();
+            else Invalidate(ui.FrameBounds);
         };
         expireTimer.Tick+=(s,e)=>{expireTimer.Stop();Invalidate();};
         tileTimer.Tick += (s,e) => { tileTimer.Stop(); LoadTile(); };
@@ -229,7 +229,12 @@ internal sealed partial class MainWindow : Form
     private void PickFiles()
     {
         using (var dialog=new OpenFileDialog {
-            Title="Добавить макеты, документы или архивы", Multiselect=true, Filter="Все файлы (*.*)|*.*|Документы и презентации|*.docx;*.doc;*.docm;*.pptx;*.ppt;*.ppsx;*.pptm;*.odt;*.odp;*.rtf;*.txt;*.md|Таблицы|*.xlsx;*.xls;*.xlx;*.xlsm;*.csv;*.tsv;*.ods|PDF и изображения|*.pdf;*.tif;*.tiff;*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp;*.avif;*.psd;*.jp2;*.tga;*.ico|Архивы|*.rar;*.zip;*.7z",
+            Title="Добавить макеты, документы или архивы", Multiselect=true,
+            Filter="Все файлы (*.*)|*.*|Вектор и PDF|*.pdf;*.ai;*.svg;*.svgz;*.eps;*.ps;*.cdr;*.cdt;*.wmf;*.emf"+
+                   "|Изображения|*.tif;*.tiff;*.jpg;*.jpeg;*.jfif;*.png;*.gif;*.bmp;*.webp;*.avif;*.heic;*.heif;*.psd;*.jp2;*.j2k;*.tga;*.ico;*.ppm;*.pcx;*.qoi;*.dds;*.icns"+
+                   "|Документы и презентации|*.docx;*.doc;*.docm;*.pptx;*.ppt;*.ppsx;*.pptm;*.odt;*.odp;*.odg;*.rtf;*.txt;*.md;*.dotx;*.pps;*.wps"+
+                   "|Таблицы|*.xlsx;*.xls;*.xlx;*.xlsm;*.xlsb;*.csv;*.tsv;*.ods;*.fods;*.xltx"+
+                   "|Архивы|*.rar;*.zip;*.7z|Заказ ОПУ|*.opu",
             CheckFileExists=true, RestoreDirectory=true, AddExtension=false
         }) if (dialog.ShowDialog(this)==DialogResult.OK) AddFiles(dialog.FileNames);
     }
@@ -237,6 +242,12 @@ internal sealed partial class MainWindow : Form
     private async void AddFiles(string[] paths,BatchRun retry=null)
     {
         if (ui.Busy || paths==null || paths.Length==0) return;
+        if(retry==null && paths.Any(path=>string.Equals(Path.GetExtension(path),".opu",StringComparison.OrdinalIgnoreCase)))
+        {
+            if(paths.Length==1)RestoreOrder(paths[0]);
+            else MessageBox.Show(this,"Откройте один заказ .opu отдельно. Исходные макеты можно будет выбрать следующим шагом.",Text);
+            return;
+        }
         ui.Busy=true;
         ui.Status="Открываю файлы…";
         Invalidate();
@@ -369,7 +380,8 @@ internal sealed partial class MainWindow : Form
             export.Select(0);
             export.Format="PDF";export.Setup["separate"]=0;
         }
-        var check=new[]{"check",export.Options}.Concat(export.Sources()).ToArray();
+        bool folder=!archive && (export.Separate || export.OutputCount>1);
+        var check=new[]{folder?"check-folder":"check",export.Options}.Concat(export.Sources()).ToArray();
         ui.Busy=true;
         ui.Status="Проверяю макеты…";
         Invalidate();
@@ -396,7 +408,6 @@ internal sealed partial class MainWindow : Form
             return;
         }
         finally {ui.Busy=false;ui.Status="";Invalidate();}
-        bool folder=!archive && (export.Separate || export.OutputCount>1);
         string destination;
         if (folder)
         {
@@ -569,7 +580,7 @@ internal sealed partial class MainWindow : Form
             var input=State.Current;
             if(input.IsDocument)
             {
-                info="Исходник    "+input.DisplayType+"    ·    "+input.Size+"\n"+input.ImportMethod+"    ·    промежуточный PDF\n"+info;
+                info="Исходник    "+input.DisplayType+"    ·    "+input.Size+"\n"+input.ImportMethod+"    ·    "+input.Type+"\n"+info;
                 if(!string.IsNullOrEmpty(input.ImportWarning))info+="\n\n"+input.ImportWarning;
             }
             if(!string.IsNullOrEmpty(ui.Density) && !State.Roll) info+="\nПри печати    "+ui.Density;
@@ -1066,6 +1077,8 @@ internal sealed partial class MainWindow : Form
         }
         if(e.KeyCode==Keys.D0 && e.Control){ui.Center();Invalidate();return;}
         if (e.Control && e.KeyCode==Keys.Z) Undo();
+        if(e.Control && e.Shift && e.KeyCode==Keys.S){SaveOrder();return;}
+        if(e.Control && e.Shift && e.KeyCode==Keys.O){RestoreOrder();return;}
         if (e.Control && e.KeyCode==Keys.O) PickFiles();
         if(e.Control && e.KeyCode==Keys.T){OpenTools();return;}
         if(e.Control && e.KeyCode==Keys.B && !State.Wide && State.Current!=null)OpenPress(true);
@@ -1100,15 +1113,27 @@ internal sealed partial class MainWindow : Form
         if (!ui.Busy) AddFiles((string[])e.Data.GetData(DataFormats.FileDrop));
         Invalidate();
     }
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        if(closing)return;
+        ui.MotionEnabled=WorkspaceView.MotionAllowed();
+        Invalidate();
+    }
     protected override void OnPaint(PaintEventArgs e)
     {
         if (ClientSize.Width>0 && ClientSize.Height>0 && !closing)
         {
             ui.FastPaint=panning || resizing;
-            ui.Draw(e.Graphics,ClientSize.Width,ClientSize.Height);
+            ui.Draw(e.Graphics,ClientSize.Width,ClientSize.Height,e.ClipRectangle);
             int delay=ui.StatusDelay;
             if(delay>0 && !expireTimer.Enabled){expireTimer.Interval=delay;expireTimer.Start();}
-            if (ui.Animating && !frameTimer.Enabled) frameTimer.Start();
+            if (ui.Animating && Enabled && Visible && WindowState!=FormWindowState.Minimized)
+            {
+                if(frameTimer.Interval!=ui.FrameInterval)frameTimer.Interval=ui.FrameInterval;
+                if(!frameTimer.Enabled)frameTimer.Start();
+            }
+            else frameTimer.Stop();
         }
     }
     protected override void OnFormClosing(FormClosingEventArgs e)

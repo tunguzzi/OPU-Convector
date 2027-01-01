@@ -17,6 +17,8 @@ from pypdf.generic import NameObject as N, DictionaryObject as D, RectangleObjec
 @contextlib.contextmanager
 def output(encoded,inputs):
     dest=Path(e.unpack(encoded))
+    if dest.suffix.lower()!='.pdf':
+        raise ValueError('Укажите имя файла с расширением .pdf.')
     if dest.exists() and any(dest.samefile(src) for src in inputs):
         raise ValueError('Выберите другое имя. Исходный файл сохраняется.')
     with tempfile.TemporaryDirectory(dir=dest.parent,prefix='.opu-') as d:
@@ -25,6 +27,7 @@ def output(encoded,inputs):
         e.checkpoint()
         with path.open('rb') as f:
             if not PdfReader(f).pages:raise ValueError('Не удалось создать PDF.')
+        e.checkpoint()
         path.replace(dest)
 
 def encoded(im):
@@ -74,7 +77,7 @@ def card(path,opt,sources,material,qty,names):
     sheets,items,warnings=p.plan(sources,opt)
     c=doc(path,'Карточка заказа')
     title='Широкоформатная печать' if wide else 'Цифровая печать'
-    subtitle=f'{title}   /   {len(sources)} файл(ов)   /   {len(items)} исходных страниц'
+    subtitle=f'{title}   /   Файлов — {len(sources)}   /   Исходных страниц — {len(items)}'
     def new():
         head(c,'Карточка заказа',subtitle,wide)
         return 249
@@ -127,7 +130,7 @@ def assembly(path,opt,src,name):
         item=p.piece(src,n,opt)
         w,h=item.size
         parts=list(p.tile_rects(w,h,cfg))
-        subtitle=f'{name}    /    Стр. {n+1}    /    {p.mm(w,h)}    /    {len(parts)} частей'
+        subtitle=f'{name}    /    Стр. {n+1}    /    {p.mm(w,h)}    /    Частей — {len(parts)}'
         head(c,'Карта сборки',subtitle,True)
         contact(c,14,251,181,'Сборка по рядам слева направо, начиная с верхнего левого угла.',11,True)
         contact(c,14,243,182,'Золотым отмечена повторная полоса на правом или нижнем крае предыдущей части.')
@@ -192,6 +195,8 @@ def compare(line,crop):
     angle=src.angle(n)
     if angle%180:w,h=h,w
     x,y,r,b=rect
+    if not (0<=x<r<=1+1e-8 and 0<=y<b<=1+1e-8):
+        raise ValueError('Выберите область внутри макета.')
     ratio=(r-x)*w/((b-y)*h)
     size=(max(1,round(min(940,1000*ratio))),max(1,round(min(1000,940/ratio))))
     key=(src.path,stamp,n,angle,src.pdf,0,0,'fit','auto')
@@ -202,7 +207,8 @@ def inspect_pdf(pg,angle,drawn,trim,threshold):
     from pypdfium2 import PdfMatrix,PdfPosConv,raw
     pos=PdfPosConv(pg,(0,0,10000,10000,angle//90))
     transforms={0:PdfMatrix()}
-    for obj in pg.get_objects():
+    for k,obj in enumerate(pg.get_objects()):
+        if not k%128:e.checkpoint()
         parent=transforms[obj.level]
         if obj.type==raw.FPDF_PAGEOBJ_FORM:
             transforms[obj.level+1]=obj.get_matrix().multiply(parent)
@@ -314,16 +320,19 @@ def variable(action,line,options,code,fields,index,dest):
     titles,rows,tab=get_table(code)
     fields=[tuple(map(float,s.split(','))) for s in fields.split(';') if s]
     if not fields:raise ValueError('Выберите столбец для печати.')
+    for col,x,y,pt,bold,white,center in fields:
+        if not col.is_integer() or not 0<=col<len(titles):
+            raise ValueError('Проверьте столбцы таблицы. Если она изменилась, откройте её заново.')
+        if not all(math.isfinite(n) for n in (pt,x,y)) or pt<=0:
+            raise ValueError('Проверьте координаты и размер текста.')
     base=replace(opt,fmt='PDF',color='auto',cut=False,quality=0,cfg={'mode':'digital'})
     item=p.piece(src,src.pages[0],base)
     w,h=item.width,item.height
     if max(w,h)>5080:raise ValueError('Для персонализации уменьшите размер изделия до 5080 мм.')
     progress(len(rows))
     officefonts.register()
-    def overlay(row):
+    def overlay(c,row):
         number,values=row
-        mem=io.BytesIO()
-        c=Canvas(mem,pagesize=(w*mm,h*mm),initialFontName='Opu',pageCompression=1)
         for col,x,y,pt,bold,white,center in fields:
             text=values[int(col)]
             font='OpuBold' if bold else 'Opu'
@@ -335,13 +344,16 @@ def variable(action,line,options,code,fields,index,dest):
             c.setFont(font,pt)
             c.drawString(start*mm,(h-y)*mm,text)
         c.showPage()
-        c.save()
-        return mem.getvalue()
+    # One canvas shares the embedded font subsets across the entire run.
+    # Creating a separate PDF per row duplicates the same fonts thousands of times.
+    mem=io.BytesIO()
+    canvas=Canvas(mem,pagesize=(w*mm,h*mm),initialFontName='Opu',pageCompression=1)
     if action=='sample':
-        idx=min(int(index),len(rows)-1)
-        layer=overlay(rows[idx])
+        idx=max(0,min(int(index),len(rows)-1))
+        overlay(canvas,rows[idx])
+        canvas.save()
         image=zoomview.render(p.Sheet(w,h,[item]),base).copy()
-        with e.pdfium.PdfDocument(layer) as docpdf:
+        with e.pdfium.PdfDocument(mem.getvalue()) as docpdf:
             page=docpdf[0]
             bitmap=page.render(scale=image.width/(w*mm),fill_color=(0,0,0,0))
             try:
@@ -350,12 +362,19 @@ def variable(action,line,options,code,fields,index,dest):
             finally:bitmap.close();page.close()
         return [encoded(image),f'Строка {rows[idx][0]}    /    {p.mm(w,h)}']
     with output(dest,[src.path,Path(e.unpack(code))]) as path:
+        e.checkpoint(src)
+        for row in rows:
+            e.checkpoint()
+            overlay(canvas,row)
+        canvas.save()
+        e.checkpoint()
+        overlays=PdfReader(mem)
         writer=PdfWriter()
         form=p.artwork(writer,{},item,base,False,False)
         # Each page references the same original artwork, including vector text.
-        for row in rows:
-            e.checkpoint(src)
-            page=writer.add_page(PdfReader(io.BytesIO(overlay(row))).pages[0])
+        for layer in overlays.pages:
+            e.checkpoint()
+            page=writer.add_page(layer)
             resources=page['/Resources']
             resources[N('/XObject')]=D({N('/Base'):form})
             page[N('/Contents')]=e.pdf_stream(writer,b'q /Base Do Q\n'+page.get_contents().get_data())
@@ -415,15 +434,15 @@ def bleed(action,line,options,margin,style,dest):
     opt=replace(e.Options.parse(options),fmt='PDF',color='auto',cut=False,quality=0,cfg={'mode':'digital'})
     item=p.piece(src,src.pages[0],opt)
     d=float(margin)
+    if style not in ('mirror','shape'):raise ValueError('Укажите способ восстановления вылета.')
     w,h=item.size
     if not 0<d<=min(w,h,100):raise ValueError('Уменьшите вылет до размера изделия.')
     W,H=w+2*d,h+2*d
-    if max(W,H)>5080:raise ValueError('Размер страницы с вылетом превышает 5080 мм.')
     proof=action=='bleedProof'
     writer=PdfWriter()
     art=p.artwork(writer,{},item,opt,proof,False)
     refs=D({N('/Art'):art})
-    unit=e.POINTS
+    page,unit=e.output_page(writer,W,H,form=False)
     commands=[f'q {unit} 0 0 {-unit} 0 {H*unit} cm']
     item.x=item.y=d
     commands.extend(p.paint_form(item,'/Art',d if style=='mirror' else 0))
@@ -435,7 +454,6 @@ def bleed(action,line,options,margin,style,dest):
         refs[N('/Edge')]=e.pdf_stream(writer,zlib.compress(image.tobytes(),2),ColorSpace=N('/DeviceRGB'),SMask=smask,**params)
         commands.append(f'q {W} 0 0 {-H} 0 {H} cm /Edge Do Q')
     commands.append('Q')
-    page=writer.add_blank_page(width=W*unit,height=H*unit)
     page[N('/Resources')]=D({N('/XObject'):refs})
     page[N('/Contents')]=e.pdf_stream(writer,p.pdf_numbers('\n'.join(commands)))
     page.trimbox=Box([x*unit for x in (d,d,d+w,d+h)])

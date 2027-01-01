@@ -75,7 +75,7 @@ def _plan(src, n, opt):
     if opt.fmt=='JPEG' and not identity:
         warnings.append('JPEG использует сжатие с потерями. Для точной копии выберите TIFF или PNG.')
         if max(pixels)>65500:
-            raise ValueError(f'{src.path.name} · Для размера свыше 65 500 px выберите TIFF или PNG.')
+            raise ValueError(f'{src.name} · Для размера свыше 65 500 px выберите TIFF или PNG.')
         if alpha is not None:
             warnings.append('В JPEG прозрачность будет сведена на белый фон.')
     if kind=='TIFF' and page.layers:
@@ -147,7 +147,7 @@ def _image(src,n,opt,plan):
     if angle:
         im = im.rot('d'+str(angle))
     if (im.width,im.height)!=plan.native:
-        raise ValueError(f'{src.path.name} · Проверьте ориентацию изображения и размер макета.')
+        raise ValueError(f'{src.name} · Проверьте ориентацию изображения и размер макета.')
     model,profile = plan.model,plan.profile
     base = {'Gray':1,'RGB':3,'CMYK':4}[model]
     alpha = plan.alpha
@@ -263,7 +263,7 @@ class _Tiff:
         self.link=f.tell()
         f.write(bytes(self.align))
 
-    def append(self,im,model,alpha,profile):
+    def append(self,im,model,alpha,profile,process_strip=None):
         import engine as e
         v=tiffio._library()
         width,height,bands = im.width,im.height,im.bands
@@ -276,7 +276,15 @@ class _Tiff:
         offsets,sizes = [],[]
         for y in range(0,height,rows):
             e.checkpoint()
-            data = region.fetch(0,y,width,min(rows,height-y))
+            count=min(rows,height-y)
+            data = region.fetch(0,y,width,count)
+            if process_strip is not None:
+                # Materialize the source just once before a multi-branch
+                # transform, especially the relatively expensive ICC step.
+                strip=v.Image.new_from_memory(data,width,count,bands,im.format)
+                data=process_strip(strip).write_to_memory()
+                if len(data)!=count*stride:
+                    raise ValueError('Изменилось число каналов TIFF при обработке полосы.')
             encoded = zlib.compress(data,4)
             self._align()
             offsets.append(self.out.tell())

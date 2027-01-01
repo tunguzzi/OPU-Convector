@@ -52,11 +52,14 @@ internal partial class Job
         result.Apply(this,"all");
         return result;
     }
-    internal void Register(IEnumerable<Input> items,Job initial=null)
+    internal void Register(IEnumerable<Input> items,Job initial=null,bool restoring=false)
     {
         var defaults=(initial??this).Profile();
-        if(Files.Count>0) defaults.Setup["rollQty"]=1;
-        defaults.Setup.Forget("seam");
+        if(!restoring)
+        {
+            if(Files.Count>0) defaults.Setup["rollQty"]=1;
+            defaults.Setup.Forget("seam");
+        }
         foreach(var item in items) saved[item.Id]=defaults;
     }
     internal void Commit(string key)

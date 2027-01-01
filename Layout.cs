@@ -27,17 +27,20 @@ internal sealed partial class WorkspaceView
     internal string Hover, Held, OpenChoice, PreviewMessage, Dimensions;
     private string status;
     private int statusTime, previewTime, clock, last;
-    internal bool Animating;
     internal string Status
     {
         get { return status; }
         set { status=value; statusTime=Environment.TickCount; }
     }
-    internal int StatusDelay {get{return string.IsNullOrEmpty(Status)||Busy ? 0 : (State.Wide?4200:3670)-unchecked(clock-statusTime);}}
+    internal int StatusDelay {get{return string.IsNullOrEmpty(Status)||Busy ? 0 : (State.Wide?(Still?4200:4000):(Still?3900:3670))-unchecked(clock-statusTime);}}
     internal void NewPreview()
     {
         proofDirty=true;
         previewIncoming=lastPreviewKey!=SourceKey;
+        int file=State.Current==null?0:State.Current.Id;
+        pageDirection=previewFile==file?Math.Sign(State.Page-previewPage):0;
+        previewFile=file;
+        previewPage=State.Page;
         lastPreviewKey=SourceKey;
         previewTime=Environment.TickCount;
     }
@@ -58,19 +61,21 @@ internal sealed partial class WorkspaceView
         float old, target=on?1:0;
         if (!levels.TryGetValue(key,out old)) old=0;
         if(old==target){advancing.Remove(key);return target;}
+        if(Still){levels[key]=target;advancing.Remove(key);return target;}
         int at;
         int elapsed=advancing.TryGetValue(key,out at)?unchecked(clock-at):12;
         float step=Math.Max(0,elapsed)/(float)duration;
         float value=old<target?Math.Min(target,old+step):Math.Max(target,old-step);
         levels[key]=value;
-        if (value!=target){advancing[key]=clock;Animating=true;}
+        if (value!=target){advancing[key]=clock;Wake();}
         else advancing.Remove(key);
         return value*value*(3-2*value);
     }
     private float Fade(int start,int duration)
     {
+        if(Still)return 1;
         float part=Math.Min(1,Math.Max(0,(clock-start)/(float)duration));
-        if (part<1) Animating=true;
+        if (part<1) Wake();
         return 1-(1-part)*(1-part);
     }
     private float Light(string id,bool enabled=true)
@@ -82,9 +87,9 @@ internal sealed partial class WorkspaceView
         using (var pen=new Pen(Ink(Accent),2.5f))
         {
             pen.StartCap=pen.EndCap=LineCap.Round;
-            g.DrawArc(pen,x-9,y-9,18,18,(clock/3)%360,269);
+            g.DrawArc(pen,x-9,y-9,18,18,Still?-45:(clock/3)%360,269);
         }
-        Animating=true;
+        Wake(40);
     }
     internal string SourceKey;
     internal Image Preview;
@@ -188,7 +193,8 @@ internal sealed partial class WorkspaceView
         Box(x+down, y+down, width-2*down, 44-2*down, fill, 9, enabled && primary ? Blend(Primary,Border,.48f) : Blend(Edge,Accent,.55f*hover));
         if(primary && enabled)ButtonShine(id,x,y,width,44);
         if(enabled)ButtonPulse(id,x,y,width,44);
-        Label(caption, x, y+22+down/2, id=="grid"&&!primary?width-20:width, 17, enabled ? White : Dim, primary, true);
+        bool showArrow=id=="grid" && !primary;
+        Label(caption, x, y+22+down/2, showArrow?width-20:width, showArrow?16:17, enabled ? White : Dim, primary, true);
         if(id=="save" && enabled)SavedCheck(x,y,width);
     }
 
@@ -201,17 +207,20 @@ internal sealed partial class WorkspaceView
         if (!active && hover>0) Box(x,6,width,37,Blend(Low,Raised,hover),8);
         int ink=active?White:Blend(Quiet,White,hover);
         int p=x+19;
+        // A short paper feed through each printer icon on pointer entry.
+        float feed=Hover==key?Phase(hoverAt,0,335):1;
+        int extension=(int)Math.Round(3*Math.Sin(Math.PI*feed));
         if (!wide)
         {
             Line(ink,1.5f,p+4,20,p+4,15,p+15,15,p+15,20);
             Line(ink,1.5f,p+4,29,p,29,p,20,p+19,20,p+19,29,p+15,29);
-            Line(ink,1.5f,p+4,26,p+15,26,p+15,33,p+4,33,p+4,26);
+            Line(ink,1.5f,p+4,26,p+15,26,p+15,33+extension,p+4,33+extension,p+4,26);
         }
         else
         {
             Line(ink,1.5f,p,26,p,17,p+22,17,p+22,26);
-            Line(ink,1.5f,p+3,22,p+19,22,p+19,32,p+3,32,p+3,22);
-            Line(ink,1.5f,p+7,27,p+15,27);
+            Line(ink,1.5f,p+3,22,p+19,22,p+19,32+extension,p+3,32+extension,p+3,22);
+            Line(ink,1.5f,p+7,27+extension,p+15,27+extension);
         }
         Label(wide?"Широкоформатная печать":"Цифровая печать",x+50,24,width-55,16,ink,active);
     }
@@ -222,7 +231,7 @@ internal sealed partial class WorkspaceView
         float u=Transition("toggle"+key,value);
         int color=Blend(Raised,Primary,u);
         Box(x,72,41,22,color,11,Blend(value?Border:0x777579,Accent,Light(key)));
-        Box(x+3+19*u,75,16,16,White,8);
+        ToggleThumb(x+3,75,16,19,u);
         Label(title,x+51,83,width-51,16,Text);
     }
 
@@ -333,7 +342,7 @@ internal sealed partial class WorkspaceView
         Line(tint,2,305,175+y1,312,182+y1,319,175+y1);
         Line(tint,2,299,181,299,189,325,189,325,181);
         Label(Dragging?"Отпустите для загрузки":"Перетащите файлы сюда",348,165,350,18,tint,true);
-        Label("PDF, изображения, Office, RAR, ZIP и 7z",348,190,475,15,Quiet);
+        Label("PDF, SVG, AI, изображения, Office и архивы",348,190,475,15,Quiet);
         Box(34,233,894,316,Low,9,Edge);
         Label("Имя файла",50,256,320,16,Quiet);
         Label("Формат",419,256,105,16,Quiet);
@@ -342,6 +351,7 @@ internal sealed partial class WorkspaceView
         Label("Цвет",836,256,85,16,Quiet);
         Line(Edge,1,35,278,926,278);
         DrawRows();
+        SelectionRail();
         if (State.Files.Count>6)
         {
             int h = Math.Max(22, 264*6/State.Files.Count);
@@ -353,11 +363,11 @@ internal sealed partial class WorkspaceView
         Button("info","Сведения",34,559,130,false,active);
         Button("rotate","Поворот  "+State.Angle+"°",173,559,167,false,active);
         Button("remove","Удалить",350,559,118,false,active);
-        int age=clock-statusTime;
+        int age=unchecked(clock-statusTime);
         if (!string.IsNullOrEmpty(Status) && (Busy || age<3900))
         {
-            float u=Busy?1:Math.Min(Fade(statusTime,190),Math.Max(0,(3900-age)/230f));
-            if(!Busy && age>=3670) Animating=true;
+            float u=Busy || Still?1:Math.Min(Fade(statusTime,190),Math.Max(0,(3900-age)/230f));
+            if(!Busy && age>=3670) Wake(30);
             Label(Status,480,581+(int)(6*(1-u)),435,15,Blend(Panel,Accent,u));
         }
         else if (active)
@@ -494,7 +504,7 @@ internal sealed partial class WorkspaceView
         }
         else
         {
-            string meta = file.Type=="PDF" || file.TotalPages>1 ? file.DisplayType+"   ·   Страница "+(file.Pages[State.Page]+1)+" из "+file.TotalPages : file.Type + "   ·   " + file.Detail + (file.Color == "—" ? "" : "   ·   "+file.Color);
+            string meta = file.Type=="PDF" || file.TotalPages>1 ? file.DisplayType+"   ·   Страница "+(file.Pages[State.Page]+1)+" из "+file.TotalPages : file.DisplayType + "   ·   " + file.Detail + (file.Color == "—" ? "" : "   ·   "+file.Color);
             Label(meta,970,582,442,16,Quiet,false,true);
         }
     }
@@ -528,7 +538,7 @@ internal sealed partial class WorkspaceView
         Area("merge",34,733,322,52,enabled);
         float knob=Transition("merge",on,190);
         Box(36,746,50,26,Blend(Edge,Primary,knob),13,Blend(on?Border:Edge,Accent,Light("merge",enabled)));
-        Box(38+knob*24,748,22,22,enabled ? White : Dim,11);
+        ToggleThumb(38,748,22,24,knob,enabled);
         Label("Объединить в один файл",97,759,259,17,enabled ? Text : Dim);
         string note = State.Mixed ? "Разные форматы   ·   "+State.OutputCount+" файлов" : State.RasterPDF ? "Страницы PDF станут изображениями" :
             !enabled ? "Каждая страница — отдельный файл" :
@@ -553,14 +563,14 @@ internal sealed partial class WorkspaceView
         if(Fraction>0)
         {
             float delta=Fraction-progressShown;
-            if(delta>.001f){progressShown+=delta*FluidStep(35);Animating=true;}
+            if(!Still && delta>.001f){progressShown+=delta*FluidStep(35);Wake(32);}
             else progressShown=Fraction;
             Line(Accent,3,40,777,40+(int)(1065*progressShown),777);
         }
         else if(!Stopping)
         {
-            Animating=true;
-            int x=40+(int)(Math.Abs(Math.Sin(clock/680d))*920);
+            Wake(40);
+            int x=Still?40:40+(int)(Math.Abs(Math.Sin(clock/680d))*920);
             Line(Accent,3,x,777,x+145,777);
         }
         Button("cancelJob",Stopping?"Отменяю…":"Отменить   ·   Esc",1131,737,273,true,!Stopping);
@@ -568,17 +578,25 @@ internal sealed partial class WorkspaceView
 
     internal void Draw(Graphics graphics, int width, int height)
     {
+        Draw(graphics,width,height,Rectangle.Empty);
+    }
+    internal void Draw(Graphics graphics, int width, int height, Rectangle clip)
+    {
         clock=Environment.TickCount;
         int elapsed=unchecked(clock-last);
         frameTime=elapsed>80 || elapsed<0 ? 16 : Math.Max(1,elapsed);
-        Animating=false;
+        BeginFrame(clip,width,height);
         MotionFrame();
         PrepareRows();
         g = graphics;
-        Areas.Clear();
         Scale = Math.Min(width/(float)Width, height/(float)Height);
         if (Scale<=0) return;
-        g.Clear(Ink(Canvas));
+        if(frameClip==screen)g.Clear(Ink(Canvas));
+        else
+        {
+            g.SetClip(frameClip,CombineMode.Intersect);
+            using(var bg=new SolidBrush(Ink(Canvas)))g.FillRectangle(bg,frameClip);
+        }
         Side=(int)Math.Round((width/Scale-Width)/2);
         Gap=(int)Math.Round((height/Scale-Height)/2);
         g.ScaleTransform(Scale,Scale);
@@ -586,17 +604,27 @@ internal sealed partial class WorkspaceView
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         g.InterpolationMode = (HeldObject!=null || Math.Abs(DesiredZoom-Zoom)>.002 || FastPaint) ? InterpolationMode.Bilinear : InterpolationMode.HighQualityBilinear;
-        Top();
-        if (State.Wide) WideArea();
+        if(PanelVisible(0,0,1440,114))Top();
+        else g.TranslateTransform(0,Gap);
+        if(State.Wide)
+        {
+            if(PanelVisible(16,119,294,591))PanelIn(WideList,0);
+            if(PanelVisible(322,119,740,591))PanelIn(WideBoard,25);
+            if(PanelVisible(1074,119,350,591))PanelIn(Sidebar,45);
+        }
         else
         {
-            PanelIn(FileList,0);
-            PanelIn(PreviewPane,28);
-            PanelIn(Settings,54);
+            if(PanelVisible(16,119,930,494))PanelIn(FileList,0);
+            if(PanelVisible(958,119,466,494))PanelIn(PreviewPane,28);
         }
         SortMark();
-        if (CanCancel) WorkBar();
-        else if (Busy) Spinner(1165,759);
+        if(State.Wide?PanelVisible(16,722,1408,72):PanelVisible(16,625,1408,169))
+        {
+            if(State.Wide)PanelIn(WideFooter,67);
+            else PanelIn(Settings,54);
+            if (CanCancel) WorkBar();
+            else if (Busy) Spinner(1165,759);
+        }
         if(State.Wide)
         {
             SectionLight(16,119,294,591,0);

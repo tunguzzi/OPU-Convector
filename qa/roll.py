@@ -38,6 +38,15 @@ with TemporaryDirectory() as td:
         assert dest.read_bytes()==before
     assert p.report('check',[src(1,1,1580)],opt)[0]=='1'
     print('manual position per copy + margin and collision validation OK')
+    # The long roll triggers /UserUnit=2. Reopen through the actual PDF path
+    # and keep both the page dimensions and the effective DPI of the nested form.
+    large=src(1,1,1000,6100)
+    e.export([large],opt,'merge',dest,False)
+    assert e.info(dest)[3]=='1600.0 × 6100.0 мм'
+    w,h,dpi=p.inspect_page(dest,dest.stat().st_mtime_ns,True,0)[:3]
+    assert abs(w-1600)<.001 and abs(h-6100)<.001
+    assert abs(dpi-680*25.4/1000)<.001
+    print('6.1 m roll reimport, page scale and nested artwork DPI OK')
     for n in [250,1000]:
         t=time.perf_counter()
         q=src(1,n,40,55)

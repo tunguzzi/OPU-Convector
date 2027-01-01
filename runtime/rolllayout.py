@@ -47,7 +47,7 @@ def arrange(original,c,warnings,base):
             positions[i]=(x,y)
             pinned.append((i,(max(0,min(x-left,width-sizes[-1][0])),y)))
         if x<left-.001 or x+w>left+width+.001:
-            label=f'{item.source.path.name} · стр. {item.index+1}'
+            label=f'{item.source.name} · стр. {item.index+1}'
             if w>width+.001:
                 warnings.add(f'{EDGE} · {label} · нужно {w:.2f} мм, доступно {width:.2f} мм. Разделите или поверните макет.')
             else:

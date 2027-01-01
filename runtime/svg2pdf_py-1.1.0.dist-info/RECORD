@@ -1,0 +1,8 @@
+svg2pdf_py/__init__.py,sha256=2gHDQXaBf-EJKg35QYJiU5jNkkyqDaplqcuB9D2-YuA,262
+svg2pdf_py/svg2pdf_py.pyd,sha256=vhbk8uRzE2-NW-UVzoyEZWJxaZkFpSn9rlutTwHs2vE,4621824
+svg2pdf_py/svg2pdf_py.pyi,sha256=p7hFmq9f6I0YH1PjiSanQLd3bxd_yzRtlhnD_AfDDR8,1656
+svg2pdf_py-1.1.0.dist-info/METADATA,sha256=2SrQ5ktDDC5x6JWDblTkp1cExBcggCs6NYivLxgBlAo,4370
+svg2pdf_py-1.1.0.dist-info/WHEEL,sha256=RBTVKNPkFN9rJmwGU7ihNrh3V0g9JbkE0zuZYATRViM,96
+svg2pdf_py-1.1.0.dist-info/licenses/LICENSE,sha256=ZFb8RgcQibXonZdkZbdFN5Sl8ufDSz3CDKqxcnNsrPQ,1081
+svg2pdf_py-1.1.0.dist-info/sboms/svg2pdf_py.cyclonedx.json,sha256=q4-j068EiEHILKYsNaWg9CyYbWOoPWj7mkATkiOhwjo,114292
+svg2pdf_py-1.1.0.dist-info/RECORD,,

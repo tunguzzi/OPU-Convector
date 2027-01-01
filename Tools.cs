@@ -15,11 +15,17 @@ internal sealed partial class MainWindow
     {
         if(ui.Busy)return;
         string tool;
-        using(var panel=new ToolShelf(State,ui.Primary,ui.Accent))
+        ui.OpenChoice="tools";
+        Invalidate();
+        try
         {
+          using(var panel=new ToolShelf(State,ui.Primary,ui.Accent))
+          {
             if(panel.ShowDialog(this)!=DialogResult.OK)return;
             tool=panel.Result;
+          }
         }
+        finally{ui.OpenChoice="";Invalidate();}
         try
         {
             if(tool=="restore"){RestoreOrder();return;}
@@ -185,9 +191,15 @@ internal sealed class ToolTile:Button
             if(Math.Abs(level-goal)<.025){level=goal;fade.Stop();}
             Invalidate();
         };
-        MouseEnter+=(s,e)=>{over=true;fade.Start();};
-        MouseLeave+=(s,e)=>{down=over=false;fade.Start();};
-        GotFocus+=(s,e)=>fade.Start();LostFocus+=(s,e)=>fade.Start();
+        bool animate=WorkspaceView.MotionAllowed();
+        Action highlight=()=>{
+            float target=over||Focused?1:0;
+            if(animate && target!=level)fade.Start();
+            else {level=target;Invalidate();}
+        };
+        MouseEnter+=(s,e)=>{over=true;highlight();};
+        MouseLeave+=(s,e)=>{down=over=false;highlight();};
+        GotFocus+=(s,e)=>highlight();LostFocus+=(s,e)=>highlight();
         MouseDown+=(s,e)=>{down=true;Invalidate();};MouseUp+=(s,e)=>{down=false;Invalidate();};
     }
     protected override void Dispose(bool disposing)

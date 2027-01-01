@@ -85,7 +85,7 @@ def layout(sources, opt, preview=False, checking=False):
         for page in src.pages:
             e.checkpoint(src if checking else None)
             item = p.piece(src, page, local)
-            label = f'{src.path.name} · стр. {page + 1}'
+            label = f'{src.name} · стр. {page + 1}'
             if item.width + 2 * (margin + bleed) > sw + EPS or item.height + 2 * (margin + bleed) > sh + EPS:
                 raise ValueError(f'Файл № {i+1}, стр. {page+1} ({p.mm(item.width, item.height)}) не помещается. Измените размер, поля или ориентацию.')
             if bleed > min(item.width, item.height):
@@ -131,10 +131,10 @@ def report(action, sources, opt):
     rows = ['Разные макеты на листе', summary, f'Бумага    {p.mm(sheet.width,sheet.height)}   ·   Поля от {c["margin"]} мм',
             f'Вылеты    {c["bleed"]} мм    ·    Зазор    {c["gap"]} мм', 'Тираж каждой выбранной страницы']
     for i, src in enumerate(sources):
-        rows.append(f'{src.path.name}    {len(src.pages)} стр. × {counts[i]} шт.')
+        rows.append(f'{src.name}    {len(src.pages)} стр. × {counts[i]} шт.')
     for item in items:
         local = item.source.settings
-        rows.append(f'{item.source.path.name} · стр. {item.index+1}    {p.mm(item.width,item.height)}    ' +
+        rows.append(f'{item.source.name} · стр. {item.index+1}    {p.mm(item.width,item.height)}    ' +
                     {'auto': 'Исходный', 'RGB': 'RGB', 'CMYK': 'CMYK'}[local.color])
     quality.inspect(rows, warnings, items, sheets, opt)
     return ['1', '\n'.join(rows), '\n'.join(dict.fromkeys(warnings))]

@@ -14,7 +14,8 @@ WORD={'docx','docm','dotx','dotm','odt','ott'}
 SLIDES={'pptx','pptm','ppsx','ppsm','potx','potm','odp','otp'}
 TABLES={'xlsx','xlsm','xltx','xltm','xls','xlt','ods','ots','fods','csv','tsv'}
 TEXT={'txt','md','log'}
-LEGACY={'doc','dot','ppt','pps','pot','rtf','xlsb','wps','odg'}
+DRAW={'odg','cdr','wmf','emf'}
+LEGACY={'doc','dot','ppt','pps','pot','rtf','xlsb','wps'}|DRAW
 OLE=b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'
 ODF={'text':'odt','text-template':'ott','spreadsheet':'ods','spreadsheet-template':'ots',
      'presentation':'odp','presentation-template':'otp','graphics':'odg'}
@@ -105,7 +106,7 @@ def convert_lo(command,source,kind,out,checkpoint):
             for chunk in iter(lambda:src.read(1024*1024),b''):
                 checkpoint()
                 dst.write(chunk)
-        pdf_filter='calc_pdf_Export' if kind in TABLES|{'xlsb'} else 'impress_pdf_Export' if kind in SLIDES|{'ppt','pps','pot'} else 'draw_pdf_Export' if kind=='odg' else 'writer_pdf_Export'
+        pdf_filter='calc_pdf_Export' if kind in TABLES|{'xlsb'} else 'impress_pdf_Export' if kind in SLIDES|{'ppt','pps','pot'} else 'draw_pdf_Export' if kind in DRAW else 'writer_pdf_Export'
         method='pdf:'+pdf_filter+':{"ReduceImageResolution":{"type":"boolean","value":"false"},"UseLosslessCompression":{"type":"boolean","value":"true"},"ExportFormFields":{"type":"boolean","value":"false"}}'
         args=[str(command),'-env:UserInstallation='+profile.as_uri(),'--headless','--nologo','--nodefault','--norestore','--nofirststartwizard','--convert-to',method,'--outdir',str(folder),str(local)]
         opts=dict(cwd=folder,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -205,6 +206,7 @@ def render(path,kind,identify,member=False):
             try:
                 convert_lo(command,path,kind,out,checkpoint)
                 method='LibreOffice'
+                if kind in DRAW:notes.append('После импорта в LibreOffice Draw проверьте границы страницы, цвета и шрифты.')
             except InterruptedError:raise
             except (OSError,ValueError) as err:
                 if kind in LEGACY:raise

@@ -2,11 +2,66 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
 
 internal sealed partial class WorkspaceView
 {
     // One paint clock for the whole workspace. All motions settle and stop.
+    [DllImport("user32.dll", EntryPoint="SystemParametersInfoW")]
+    private static extern bool ReadAnimationFlag(uint action, uint param, out int enabled, uint flags);
+    internal static bool MotionAllowed()
+    {
+        if(Environment.OSVersion.Platform!=PlatformID.Win32NT)return true;
+        const uint SPI_GETCLIENTAREAANIMATION=0x1042;
+        int enabled;
+        return !SystemInformation.HighContrast &&
+            (!ReadAnimationFlag(SPI_GETCLIENTAREAANIMATION,0,out enabled,0) || enabled!=0);
+    }
+    internal bool MotionEnabled=MotionAllowed();
+    private bool Still {get{return !MotionEnabled || FastPaint;}}
     private int frameTime;
+
+    // Only the panels with live effects request another paint. External
+    // invalidations (data, layout, resize) still rebuild the entire hit map.
+    internal Rectangle FrameBounds {get; private set;}
+    internal int FrameInterval {get; private set;}
+    internal bool Animating {get{return !FrameBounds.IsEmpty;}}
+    private Rectangle panelBounds,frameClip,screen;
+    private readonly List<string> staleAreas=new List<string>();
+    private void Wake(int interval=16)
+    {
+        if(Still)return;
+        FrameInterval=Math.Min(FrameInterval,interval);
+        FrameBounds=FrameBounds.IsEmpty?panelBounds:Rectangle.Union(FrameBounds,panelBounds);
+    }
+    private void BeginFrame(Rectangle clip,int width,int height)
+    {
+        screen=new Rectangle(0,0,width,height);
+        frameClip=clip==FrameBounds && !clip.IsEmpty?clip:screen;
+        FrameBounds=Rectangle.Empty;
+        FrameInterval=1000;
+        if(frameClip==screen)Areas.Clear();
+    }
+    private bool PanelVisible(int x,int y,int width,int height)
+    {
+        bool header=y==0;
+        var logical=new Rectangle(x,y,width,height);
+        panelBounds=Rectangle.FromLTRB(header?0:(int)((x+Side)*Scale)-2,
+            header?0:(int)((y+Gap)*Scale)-2,
+            header?screen.Width:(int)Math.Ceiling((x+width+Side)*Scale)+2,
+            (int)Math.Ceiling((y+height+Gap)*Scale)+2);
+        // Entry effects translate panels slightly past their normal bounds.
+        if(!Still && unchecked((uint)(clock-entered))<300)panelBounds=screen;
+        if(frameClip==screen)return true;
+        if(!panelBounds.IntersectsWith(frameClip))return false;
+        staleAreas.Clear();
+        foreach(var pair in Areas)
+            if(logical.Contains(pair.Value.Location))staleAreas.Add(pair.Key);
+        foreach(var id in staleAreas)Areas.Remove(id);
+        return true;
+    }
     private string pressId, lastHeld;
     private int pressedAt;
     private float FluidStep(double tau)
@@ -17,6 +72,7 @@ internal sealed partial class WorkspaceView
     private int hoverAt, selectionAt;
     private bool entering=true, previousRoll, previousDrag;
     private bool previewIncoming;
+    private int previewFile,previewPage,pageDirection;
     private int dragStart;
     private float progressShown;
 
@@ -56,9 +112,66 @@ internal sealed partial class WorkspaceView
     private float Phase(int start,int delay,int length)
     {
         int age=unchecked(clock-start);
-        if(age<0 || age>=delay+length)return 1;
-        Animating=true;
+        if(Still || age<0 || age>=delay+length)return 1;
+        Wake();
         return age<=delay?0:(age-delay)/(float)length;
+    }
+
+    // A slim moving marker ties the newest selection to its preview. The
+    // selection fill and the input bounds always stay on the actual rows.
+    private float railY, railStartY, railLastY;
+    private int railTime;
+    private bool railReady,railWide;
+    private void SelectionRail()
+    {
+        int row=State.Selected-State.First;
+        bool wide=State.Wide;
+        if(row<0 || row>=shown.Count || MovingRow>=0 || State.Selection.Count!=1)
+        {
+            railReady=false;
+            return;
+        }
+        float y=shown[row].Y;
+        if(!railReady || railWide!=wide)
+        {
+            railWide=wide;
+            railReady=true;
+            railY=railLastY=railStartY=y;
+        }
+        if(railLastY!=y)
+        {
+            railStartY=railY;
+            railLastY=y;
+            railTime=clock;
+        }
+        float t=railStartY==y?1:Phase(railTime,0,158);
+        float q=t*t*(3-2*t);
+        railY=railStartY+(y-railStartY)*q;
+        float half=(wide?14:11)+4*t*(1-t)*Math.Min(12,Math.Abs(y-railStartY)*.18f);
+        using(var brush=new Pen(Ink(Accent),3))
+        {
+            brush.StartCap=brush.EndCap=LineCap.Round;
+            int x=wide?32:39;
+            g.DrawLine(brush,x,railY-half,x,railY+half);
+        }
+    }
+
+    private void ToggleThumb(float x,float y,float size,float distance,float amount,bool enabled=true)
+    {
+        // The leading edge moves ahead of the back of the switch.
+        float stretch=amount*(1-amount)*12;
+        float left=x+distance*amount-stretch*.5f;
+        Box(left,y,size+stretch,size,enabled?White:Dim,size*.5f);
+        if(amount<=.35f || !enabled)return;
+        float t=(amount-.35f)/.65f;
+        float midX=left+(size+stretch)*.5f,midY=y+size*.5f;
+        float a=Math.Min(1,t*3),b=Math.Max(0,(t-.333f)*1.5f);
+        using(var pen=new Pen(Ink(Blend(White,Primary,t)),1.8f))
+        {
+            pen.StartCap=pen.EndCap=LineCap.Round;
+            g.DrawLine(pen,midX-4,midY,midX-4+3*a,midY+3*a);
+            if(b>0)g.DrawLine(pen,midX-1,midY+3,midX-1+5*b,midY+3-6*b);
+        }
     }
 
     private void ToolsButton()
@@ -181,7 +294,11 @@ internal sealed partial class WorkspaceView
         g.SetClip(area,CombineMode.Intersect);
         float t=previewIncoming && Zoom<=1.35f ? Phase(previewTime,0,185) : 1;
         float remainder=(1-t)*(1-t);
-        var origin=new[]{new PointF(area.Left,area.Top+(wide?0:8*remainder))};
+        // Pages enter from the browsing direction. Interactive roll targets
+        // stay stationary so drag coordinates remain exact even on frame one.
+        float slide=wide?0:pageDirection*22*remainder;
+        float rise=wide || pageDirection!=0?0:8*remainder;
+        var origin=new[]{new PointF(area.Left+slide,area.Top+rise)};
         using(var transform=g.Transform)transform.TransformPoints(origin);
         g.ResetTransform();
         g.DrawImageUnscaled(proof,(int)Math.Round(origin[0].X),(int)Math.Round(origin[0].Y));
@@ -291,8 +408,11 @@ internal sealed partial class WorkspaceView
     {
         if(Busy || string.IsNullOrEmpty(Status) || !(Status.StartsWith("Сохранено",StringComparison.Ordinal)
                 || Status.StartsWith("Готово",StringComparison.Ordinal)))return;
-        float t=Phase(statusTime,0,930);
-        if(t>=1)return;
+        int age=unchecked(clock-statusTime);
+        if(Still || age<0 || age>=930)return;
+        // Hold the completed tick without repainting a static button.
+        Wake(age>=255 && age<728?744-age:16);
+        float t=age/930f;
         float alpha=Math.Min(1,Math.Min(t*10,(1-t)*5));
         float a=Math.Min(1,t*8),b=Math.Max(0,Math.Min(1,(t-.125f)*7));
         float cx=x+width/2f,cy=y+22;

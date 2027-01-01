@@ -45,23 +45,31 @@ def inspect_page(path, stamp, pdf, n):
             density = min(px*25.4/w, py*25.4/h)
             dpi = f"{px*25.4/w:.1f} × {py*25.4/h:.1f}" if image.info.get('dpi') else "нет данных, принято 96"
             return w, h, density, dpi, profile_name(image.info.get("icc_profile")), e.color_name(image)
+    unit=e.pdf_unit(path,n)
     with pdfium.PdfDocument(path) as doc:
         page = doc[n]
         w, h = page.get_size()
         levels = []
-        for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+        # Nested form objects are used throughout press layouts and roll PDFs.
+        # The image matrix alone does not include their placement/scale.
+        parents={0:pdfium.PdfMatrix()}
+        for i,obj in enumerate(page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE,pdfium.raw.FPDF_PAGEOBJ_FORM])):
+            if not i%128:e.checkpoint()
             try:
+                m = obj.get_matrix().multiply(parents[obj.level])
+                if obj.type==pdfium.raw.FPDF_PAGEOBJ_FORM:
+                    parents[obj.level+1]=m
+                    continue
                 px, py = obj.get_px_size()
-                m = obj.get_matrix()
                 points_x, points_y = math.hypot(m.a, m.b), math.hypot(m.c, m.d)
                 if points_x and points_y:
-                    levels.append(72 * min(px/points_x, py/points_y))
+                    levels.append(72 / unit * min(px/points_x, py/points_y))
             except Exception:
                 continue
         page.close()
     density = min(levels, default=0)
     dpi = f"от {density:.0f} (оценка по изображениям)" if density else "нет данных о растре"
-    return w/PT, h/PT, density, dpi, None, "PDF"
+    return w*unit/PT, h*unit/PT, density, dpi, None, "PDF"
 
 
 @lru_cache(maxsize=128)
@@ -256,13 +264,27 @@ def eyelets(item,c,counts=None):
     return result
 
 
-def plan(sources,opt,preview=False,checking=False):
+def plan(sources,opt,preview=False,checking=False,unreadable=None):
     c=opt.cfg
     items=[]
     for src in sources:
+        start=len(items)
+        local=src.settings or opt
         for n in src.pages:
             e.checkpoint(src if checking else None)
-            items.append(piece(src,n,src.settings or opt))
+            try:
+                items.append(piece(src,n,local))
+            except (InterruptedError, MemoryError):
+                raise
+            except (OSError, EOFError, IndexError, pdfium.PdfiumError) as error:
+                if unreadable is None:
+                    raise
+                reason="исходник недоступен" if isinstance(error,FileNotFoundError) else str(error)
+                unreadable.append(f"{src.name} · стр. {n+1} — {reason}")
+                if local.fmt in ('PDF','TIFF'):
+                    # Multiple pages of one document are an indivisible export.
+                    del items[start:]
+                    break
             if checking: e.checkpoint(src,True)
     base=opt
     sheets=[]
@@ -273,7 +295,7 @@ def plan(sources,opt,preview=False,checking=False):
         c=opt.cfg
         w,h=p.size
         if p.dpi and p.dpi<threshold-.5:
-            warnings.add(f"{p.source.path.name} · стр. {p.index+1} · {p.dpi:.0f} DPI при печати, ориентир {threshold} DPI")
+            warnings.add(f"{p.source.name} · стр. {p.index+1} · {p.dpi:.0f} DPI при печати, ориентир {threshold} DPI")
         if p.source.pdf and (opt.color!='auto' or opt.quality or opt.fmt!='PDF'):
             warnings.add("Текст и графика PDF будут растрированы.")
         if c['mode']=='grid':
@@ -386,7 +408,7 @@ def artwork(writer,profiles,p,opt,preview,track=True):
     if preview:
         im=preview_raster(src.path,src.path.stat().st_mtime_ns,n,src.angle(n),src.pdf,
                           opt.width,opt.height,opt.fit,opt.color)
-        e.add_image(writer,profiles,im,p.width,p.height,92)
+        e.add_image(writer,profiles,im,p.width,p.height,92,form=True)
     elif e.fullres.eligible(src,opt):
         e.fullres.add(writer,profiles,src,n,base,(p.width,p.height),track)
     elif src.pdf and opt.color=='auto' and not opt.quality:
@@ -395,10 +417,10 @@ def artwork(writer,profiles,p,opt,preview,track=True):
             page=original.pages[n]
             if src.angle(n):
                 page.rotate(src.angle(n))
-            e.add_original(writer,page,base)
+            e.add_original(writer,page,base,form=True)
     else:
         im,w,h=e.render(src,n,replace(opt,cut=False,cfg={}),preview)
-        e.add_image(writer,profiles,im,p.width,p.height,opt.quality)
+        e.add_image(writer,profiles,im,p.width,p.height,opt.quality,form=True)
         im.close()
     page=writer.pages[-1]
     contents=page.get_contents()
@@ -560,6 +582,11 @@ def details(src):
 
 
 def report(action,sources,opt):
+    # Independent exports can proceed if another input vanished after import.
+    # A single document, roll or imposed sheet must always remain complete.
+    separate=action=='check-folder' and not opt.cfg.get('press') and opt.cfg.get('mode')!='roll'
+    if action=='check-folder':
+        action='check'
     if opt.cfg.get('press') and action in ('preview','check'):
         import imposition
         return imposition.report(action,sources,opt)
@@ -567,7 +594,15 @@ def report(action,sources,opt):
         return details(sources[0])
     c=opt.cfg
     preview=action=='preview'
-    sheets,items,warnings=plan(sources,opt,preview,not preview)
+    unreadable=[] if separate else None
+    sheets,items,warnings=plan(sources,opt,preview,not preview,unreadable)
+    if unreadable:
+        if not items:
+            return ['0', 'Нет доступных файлов для сохранения.', '\n'.join(unreadable)]
+        warnings[:0]=['Не удалось проверить. Эти файлы можно повторить через отчёт.', *unreadable]
+        sources=list({id(p.source):p.source for p in items}.values())
+        opt=sources[0].settings or opt
+        c=opt.cfg
     if action=='estimate':
         return estimate(sheets,items,opt,warnings)
     sheet=sheets[0]

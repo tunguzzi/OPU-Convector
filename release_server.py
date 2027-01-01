@@ -1,4 +1,4 @@
-"""Private release preview. Serve only the assets linked by the two releases."""
+"""Private release preview. Serve only the assets linked by the supported releases."""
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parent / "release"
 STABLE = Path("/workspace/output")
 ASSETS = frozenset({
-    "Book932.png", "Duplex932.png", "OPU-0.93.1.zip",
+    "Digital933.png", "Wide933.png", "Ink933.png", "Tools933.png",
+    "OPU-0.93.3.zip", "OPU-0.93.3.exe", "SHA256SUMS.txt", "OPU-0.93.1.zip",
     "OPU-0.93.zip","OPU-0.93.2.zip","OPU-0.93.2.exe",
     "OPU-0.92-tif.zip","OPU-0.92-tif.exe",
     "OPU-0.92.zip","OPU-0.92.exe","Digital092.png","Roll092.png","Wide092.png",
@@ -21,6 +22,7 @@ ASSETS = frozenset({
 TYPES = {
     ".html": "text/html; charset=utf-8",
     ".png": "image/png",
+    ".txt": "text/plain; charset=utf-8",
     ".mp4": "video/mp4",
     ".zip": "application/zip",
     ".exe": "application/octet-stream",
@@ -62,6 +64,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         asset = ROOT / name
+        if name in {"OPU-0.93.2.zip","OPU-0.93.2.exe","Digital092.png","Roll092.png","Wide092.png"}:
+            asset = ROOT.parent.parent / "v0932" / "release" / name
         if name == "OPU-0.93.1.zip":
             asset = ROOT.parent.parent / "v0931" / "release" / name
         if name == "OPU-0.93.zip":

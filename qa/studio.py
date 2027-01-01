@@ -33,6 +33,15 @@ with tempfile.TemporaryDirectory() as d:
                 assert pix.getpixel((90,350))[0]<70 and pix.getpixel((60,350))[0]>225
                 bm.close();pg.close()
         else:assert '1' in pdf.pages[0].extract_text()
+    large=opt.replace('90,50','1600,6100')
+    cmd('bleed',line,large,'4','mirror',dest)
+    pg=PdfReader(tmp).pages[0]
+    assert pg.user_unit==2 and max(pg.mediabox.height,pg.mediabox.width)<=14400
+    for box,w,h in ((pg.trimbox,1600,6100),(pg.bleedbox,1608,6108)):
+        assert abs(float(box.width)*pg.user_unit/e.POINTS-w)<.001
+        assert abs(float(box.height)*pg.user_unit/e.POINTS-h)<.001
+    assert 'Page 1' in pg.extract_text()
+    print('Long bleed: 6100 and 6108 mm PDF boxes OK')
     table=e.pack('qa_tables/Заказы.xlsx')
     print(cmd('headers',table))
     table=root/'list.csv'
@@ -43,10 +52,24 @@ with tempfile.TemporaryDirectory() as d:
     cmd('vdp',*args)
     pdf=PdfReader(tmp)
     assert len(pdf.pages)==2 and 'Елена' in pdf.pages[1].extract_text()
+    for kind in ('/Font','/XObject'):
+        def ids(i):
+            resources=pdf.pages[i]['/Resources'][kind]
+            return {v.idnum for v in resources.values()}
+        assert ids(0)==ids(1),kind
+    original=tmp.read_bytes()
     print('VDP OK')
     try:cmd('vdp',page,opt,t,'0,90,5,14,0,0,0','0',dest)
     except ValueError:pass
     else:raise AssertionError
+    for invalid in [(page,opt,t,'5,45,20,16,1,0,1','0',dest),
+                    (line,opt,t,'0,45,20,16,1,0,1','0',e.pack('tests/тест.pdf')),
+                    (*args[:-1],e.pack(str(table)))]:
+        try:cmd('vdp',*invalid)
+        except ValueError:pass
+        else:raise AssertionError('Invalid data or overwrite accepted')
+    assert tmp.read_bytes()==original and not list(root.glob('.opu-*'))
+    print('Original and previous output protected, shared fonts and design OK')
     print(cmd('scan',line+'|'+opt,page+'|'+wide))
     assert cmd('compare',line,'0,0,0.5,0.5')[0]
     for what in ('map','card'):

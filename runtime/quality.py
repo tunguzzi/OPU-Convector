@@ -35,7 +35,7 @@ def inspect(rows,warnings,items,sheets,base):
         e.checkpoint()
         src,n=p.source,p.index
         opt=src.settings or base
-        label=f'{src.path.name} · стр. {n+1}'
+        label=f'{src.name} · стр. {n+1}'
         def warn(msg):
             warnings.append(f'{label} · {msg}')
         if src.pdf:

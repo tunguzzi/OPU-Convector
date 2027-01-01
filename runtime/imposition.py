@@ -77,7 +77,7 @@ def layout(sources,opt,preview=False,checking=False):
                 originals[index]=item
                 if checking:e.checkpoint(src,True)
                 if item.dpi and item.dpi<float(c['threshold'])-.5:
-                    warnings.append(f'{src.path.name} · стр. {n+1} · {item.dpi:.0f} DPI при печати')
+                    warnings.append(f'{src.name} · стр. {n+1} · {item.dpi:.0f} DPI при печати')
             x,y=sheet.pieces[slot].x,sheet.pieces[slot].y
             if i%2 and not book:
                 if vertical:x=sw-x-iw

@@ -159,6 +159,7 @@ internal sealed class WorkProgress : IDisposable
     private readonly Timer timer=new Timer{Interval=90};
     private string file="";
     private int done,total;
+    private bool changed;
 
     internal WorkProgress(Form owner,WorkspaceView view,Processor worker,string title,bool files)
     {
@@ -174,6 +175,8 @@ internal sealed class WorkProgress : IDisposable
         timer.Tick+=(s,e)=>{
             lock(gate)
             {
+                if(!changed)return;
+                changed=false;
                 ui.Fraction=total>0 ? Math.Min(1,done/(float)total) : 0;
                 ui.WorkDetail=(total>0?(files?"Файлов  ":"Страниц  ")+done+" из "+total+"    ·    ":"")+file;
             }
@@ -185,7 +188,11 @@ internal sealed class WorkProgress : IDisposable
 
     internal void Report(string name,int current,int count)
     {
-        lock(gate){file=name;done=current;total=count;}
+        lock(gate)
+        {
+            if(file==name && done==current && total==count)return;
+            file=name;done=current;total=count;changed=true;
+        }
     }
 
     public void Dispose()
