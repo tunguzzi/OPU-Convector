@@ -1,0 +1,47 @@
+HEIC and HEIF import for ОПУ Конвектор
+======================================
+
+This feature uses unmodified, dynamically linked libheif and libde265
+shared libraries under LGPL-3.0-or-later. They can be replaced with
+compatible versions in the extracted runtime's heif directory. The LGPL
+notices are included here and the accompanying GPL text is also supplied
+in libvips-GPL-3-LICENSE.txt at the root of the license directory.
+
+These Windows x64 DLLs are taken from the listed conda-forge packages.
+Each package also contains its build recipe under info/recipe. The libheif
+build is the LGPL variant. No x265 or HEVC encoder is included.
+
+heif.dll — libheif 1.23.7 (LGPL-3.0-or-later)
+DLL SHA256       eaaec5ce1420592563ba6fbe3e3218324826336c8cd504e6b0282e52360d9496
+Source           https://github.com/strukturag/libheif/releases/download/v1.23.7/libheif-1.23.7.tar.gz
+Source SHA256    f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475
+Package          https://conda.anaconda.org/conda-forge/win-64/libheif-1.23.7-lgpl_h10b2816_4.conda
+Package SHA256   ac7e9599038216ffe7faf7a5ab77a83ddcc9cbba11c139565577f6266a0da3e9
+
+libde265.dll — libde265 1.1.3 (LGPL-3.0-or-later)
+DLL SHA256       d27eba3206135d6a876d681ea95fe60967300c3deacb0d4727dc0b33398bf1e3
+Source           https://github.com/strukturag/libde265/releases/download/v1.1.3/libde265-1.1.3.tar.gz
+Source SHA256    554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905
+Package          https://conda.anaconda.org/conda-forge/win-64/libde265-1.1.3-h18f690b_2.conda
+Package SHA256   d6b1d6cfda7f14a3f3a29616a7f72630cd80ec3ebc72d6fd776089a5780d1ceb
+
+dav1d.dll — libdav1d7 1.5.5 (BSD-2-Clause)
+DLL SHA256       8597d6c5672b0251de1041898aa78b2dc6a39a0030b217a930df44463b30b188
+Source           https://code.videolan.org/videolan/dav1d/-/archive/1.5.5/dav1d-1.5.5.tar.gz
+Source SHA256    76ad07ab121d68407b64a6f50f540c90ca0b066d178bdc9adbea14acf4ce25a9
+Package          https://conda.anaconda.org/conda-forge/win-64/libdav1d7-1.5.5-h7a3f0e1_0.conda
+Package SHA256   51e0bb208b7a2209b74e3169eb28fd3c2ccc7748f9c8e636769f0e509180f23f
+
+aom.dll — aom 3.15.3 (BSD-2-Clause)
+DLL SHA256       8c9dbaeb1f0b9ad951fab804cc40b0915ba502b6023bdd752f12b3f1e98505f0
+Source           https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz
+Source SHA256    12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04
+Package          https://conda.anaconda.org/conda-forge/win-64/aom-3.15.3-pl5321h06fc181_0.conda
+Package SHA256   302f726d93ad4c113a8f7b8d72b5d1bcf1ad3ff10950ee6161b99787025458da
+
+libsharpyuv.dll — libwebp-base 1.6.0 (BSD-3-Clause)
+DLL SHA256       09e089c9ad5da983f04e98ccc8f41de1750b0a351370a4d42b9080c3e68eac50
+Source           https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz
+Source SHA256    e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
+Package          https://conda.anaconda.org/conda-forge/win-64/libwebp-base-1.6.0-h4d5522a_1.conda
+Package SHA256   4470d98d3178b0d45492eed4808afe421d2e7808352b8d06c2dc29166b75d94d
