@@ -80,7 +80,7 @@ internal sealed partial class WorkspaceView
             cardStart = clock;
             cardsPending = false;
         }
-        float u=Phase(cardStart,0,610);
+        float u=Phase(cardStart,0,390);
         float rest = 1-u;
         float fan = 1 + rest*rest*(1.9f - 2.9f*rest);
         float lift = Transition("liftCards", Dragging || Hover=="add" || Hover=="drop",175);
@@ -138,7 +138,7 @@ internal sealed partial class WorkspaceView
         }
         g.Restore(saved);
         int y = cy+104+(int)(9*rest*rest);
-        int background = State.Wide ? Low : Panel;
+        int background = Canvas;
         float visible = 1-rest*rest*rest;
         Label(State.Roll ? "Рулон готов к раскладке" : "Здесь появится макет",
               area.Left,y,area.Width,17,Blend(background,Quiet,visible),true,true);

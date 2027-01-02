@@ -17,5 +17,5 @@ compile() {
     -win32icon:opu.ico -optimize+ -target:winexe -platform:x64 ./*.cs "$@"
 }
 python3 -B bundle.py
-compile -out:OPU-0.93.3.exe
+compile -out:OPU-0.95.exe
 if [ -n "${CHECK:-}" ]; then compile -define:UNIX_TEST -out:CheckUI.exe; fi

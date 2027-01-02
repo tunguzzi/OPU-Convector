@@ -9,7 +9,9 @@ internal sealed class Choices : Form
     internal int Index = -1;
     private readonly string[] labels;
     private readonly int active, columns, cellWidth, cellHeight;
-    private int focus;
+    private int focus,prior=-1,highlightAt;
+    private readonly Timer highlight=new Timer{Interval=16};
+    private readonly bool motion=WorkspaceView.MotionAllowed();
     private readonly float scale;
 
     private readonly int primary, accent;
@@ -19,7 +21,8 @@ internal sealed class Choices : Form
         this.accent = accent;
         scale = Math.Max(.78f,zoom);
         labels = items;
-        active = focus = current;
+        active = current;
+        focus = current;
         columns = cols;
         cellWidth = (int)(width*scale);
         cellHeight = Math.Max(25,(int)((cols==1 ? 41 : 35)*scale));
@@ -27,7 +30,13 @@ internal sealed class Choices : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         ClientSize = new Size(cellWidth*cols+4, cellHeight*((items.Length+cols-1)/cols)+4);
-        BackColor = WorkspaceView.Ink(WorkspaceView.Raised);
+        BackColor = WorkspaceView.Ink(WorkspaceView.Panel);
+        HandleCreated+=(s,e)=>DialogGlass.SetFrame(this);
+        highlight.Tick+=(s,e)=>{
+            if(unchecked(Environment.TickCount-highlightAt)>=110)highlight.Stop();
+            Invalidate();
+        };
+        Disposed+=(s,e)=>highlight.Dispose();
         Cursor = Cursors.Hand;
         DoubleBuffered = true;
         Deactivate += (s,e) => Close();
@@ -39,14 +48,17 @@ internal sealed class Choices : Form
         Rectangle area = Screen.FromPoint(anchor).WorkingArea;
         Location = new Point(Math.Max(area.Left,Math.Min(anchor.X,area.Right-Width)),
             anchor.Y-Height-4>=area.Top ? anchor.Y-Height-4 : Math.Min(area.Bottom-Height,anchor.Y+(int)(48*scale)));
+        if(!motion){ShowDialog(parent);return Index;}
         using (var fade=new Timer { Interval=16 })
         {
             int target=Top;
             int start=Environment.TickCount;
-            Top+=8;
+            int offset=Top<anchor.Y?6:-6;
+            Top+=offset;
             fade.Tick+=(s,e)=>{
                 float u=Math.Min(1, (Environment.TickCount-start)/165f);
-                Top=target+(int)(8*(1-u)*(1-u));
+                if(Capture && MouseButtons!=MouseButtons.None)u=1;
+                Top=target+(int)(offset*(1-u)*(1-u));
                 if (u>=1) fade.Stop();
             };
             fade.Start();
@@ -63,36 +75,52 @@ internal sealed class Choices : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         using (var font=new Font(SystemFonts.MessageBoxFont.FontFamily,16*scale,FontStyle.Regular,GraphicsUnit.Pixel))
-        using (var outline=new Pen(WorkspaceView.Ink(0x505054)))
+        using (var outline=new Pen(WorkspaceView.Ink(WorkspaceView.Edge)))
         {
             e.Graphics.DrawRectangle(outline,0,0,Width-1,Height-1);
+            float progress=highlight.Enabled?Math.Min(1,unchecked(Environment.TickCount-highlightAt)/110f):1;
             for (int i=0;i<labels.Length;i++)
             {
                 Rectangle bounds=new Rectangle(2+cellWidth*(i%columns),2+cellHeight*(i/columns),cellWidth,cellHeight);
-                using (var brush = new SolidBrush(WorkspaceView.Ink(i==focus ? primary : WorkspaceView.Raised)))
-                    e.Graphics.FillRectangle(brush,bounds);
-                bounds.Inflate(-8,0);
+                float amount=i==focus?progress:i==prior?1-progress:0;
+                bounds.Inflate(-2,-1);
+                if(amount>0 || i==active)
+                {
+                    Color fill=DialogGlass.Tint(BackColor,WorkspaceView.Ink(primary),amount*.85f);
+                    Color edge=DialogGlass.Tint(fill,WorkspaceView.Ink(accent),i==active?.58f:.21f);
+                    DialogGlass.Surface(e.Graphics,bounds,fill,edge,8);
+                }
+                bounds.Inflate(-6,0);
                 TextRenderer.DrawText(e.Graphics, labels[i], font, bounds, WorkspaceView.Ink(i==active && i!=focus ? accent : WorkspaceView.Text),
-                    TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+                    TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
             }
         }
     }
-    protected override void OnMouseMove(MouseEventArgs e) { focus=At(e.Location); Invalidate(); }
+    private void Highlight(int index)
+    {
+        if(focus==index)return;
+        prior=focus;
+        focus=index;
+        highlightAt=Environment.TickCount;
+        if(motion)highlight.Start();
+        Invalidate();
+    }
+    protected override void OnMouseMove(MouseEventArgs e) { Highlight(At(e.Location)); }
     protected override void OnMouseDown(MouseEventArgs e) { Index=At(e.Location); Close(); }
     protected override bool ProcessCmdKey(ref Message msg, Keys key)
     {
+        int next=focus;
         switch(key)
         {
             case Keys.Escape: Close(); return true;
             case Keys.Enter: Index=focus; Close(); return true;
-            case Keys.Up: focus-=columns; break;
-            case Keys.Down: focus+=columns; break;
-            case Keys.Left: focus--; break;
-            case Keys.Right: focus++; break;
+            case Keys.Up: next-=columns; break;
+            case Keys.Down: next+=columns; break;
+            case Keys.Left: next--; break;
+            case Keys.Right: next++; break;
             default: return base.ProcessCmdKey(ref msg,key);
         }
-        focus=Math.Min(Math.Max(focus,0),labels.Length-1);
-        Invalidate();
+        Highlight(Math.Min(Math.Max(next,0),labels.Length-1));
         return true;
     }
 }
@@ -128,8 +156,8 @@ internal sealed class PageGrid : Control
             int i=cell+scroll.Value*Columns;
             if (i>=Picked.Length) break;
             var bounds=new Rectangle((cell%Columns)*CellWidth+3,(cell/Columns)*CellHeight+3,CellWidth-6,CellHeight-6);
-            using (var brush=new SolidBrush(WorkspaceView.Ink(Picked[i]?fill:WorkspaceView.Raised)))
-                e.Graphics.FillRectangle(brush,bounds);
+            Color tone=WorkspaceView.Ink(Picked[i]?fill:WorkspaceView.Raised);
+            DialogGlass.Surface(e.Graphics,bounds,tone,DialogGlass.Tint(tone,Color.White,.15f),9);
             TextRenderer.DrawText(e.Graphics,(i+1).ToString(),Font,bounds,
                 Picked[i]?Color.White:WorkspaceView.Ink(WorkspaceView.Quiet),
                 TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
@@ -152,28 +180,18 @@ internal sealed class PageGrid : Control
     }
 }
 
-internal sealed class PageDialog : Form
+internal sealed class PageDialog : PrintDialog
 {
     private readonly PageGrid grid;
     private readonly TextBox ranges;
     private readonly Label summary;
     private readonly Button apply,archive,one,several;
-    private readonly int primary;
     private bool writing;
     internal int[] Pages;
     internal bool Split, Archive;
-    internal PageDialog(Input file, int color, string note)
+    internal PageDialog(Input file,int color,string note):base("Страницы "+file.Type,604,482,color)
     {
-        primary=color;
         bool pdf=file.Type=="PDF";
-        Text="Страницы "+file.Type;
-        StartPosition=FormStartPosition.CenterParent;
-        FormBorderStyle=FormBorderStyle.FixedDialog;
-        MaximizeBox=MinimizeBox=ShowInTaskbar=false;
-        BackColor=WorkspaceView.Ink(WorkspaceView.Canvas);
-        ForeColor=Color.White;
-        Font=new Font(SystemFonts.MessageBoxFont.FontFamily,16,FontStyle.Regular,GraphicsUnit.Pixel);
-        AutoScaleMode=AutoScaleMode.None;
         int gap=(4-Math.Min(4,(file.TotalPages+7)/8))*41;
         ClientSize=new Size(604,(pdf?482:392)-gap);
         AddText(file.Name,21,12,351,32,true);
@@ -211,7 +229,7 @@ internal sealed class PageDialog : Form
         apply.Click+=(s,e)=>{ DialogResult=DialogResult.OK; };
         archive=Make("Сохранить RAR",326,418-gap,254,42);
         archive.Visible=pdf;
-        (pdf?archive:apply).BackColor=WorkspaceView.Ink(primary);
+        (pdf?archive:apply).BackColor=WorkspaceView.Ink(Primary);
         archive.Click+=(s,e)=>{ Archive=true; DialogResult=DialogResult.OK; };
         AcceptButton=apply;
         foreach (var n in file.Pages) grid.Picked[n]=true;
@@ -220,8 +238,8 @@ internal sealed class PageDialog : Form
     private void Mode(bool split)
     {
         Split=split;
-        one.BackColor=WorkspaceView.Ink(split?WorkspaceView.Raised:primary);
-        several.BackColor=WorkspaceView.Ink(split?primary:WorkspaceView.Raised);
+        one.BackColor=WorkspaceView.Ink(split?WorkspaceView.Raised:Primary);
+        several.BackColor=WorkspaceView.Ink(split?Primary:WorkspaceView.Raised);
     }
     private Label AddText(string text,int x,int y,int w,int h,bool bold)
     {
@@ -233,7 +251,7 @@ internal sealed class PageDialog : Form
     }
     private Button Make(string text,int x,int y,int w,int h)
     {
-        var button=new Button {Left=x,Top=y,Width=w,Height=h,FlatStyle=FlatStyle.Flat,
+        var button=new DialogAction {Left=x,Top=y,Width=w,Height=h,FlatStyle=FlatStyle.Flat,
             BackColor=WorkspaceView.Ink(WorkspaceView.Raised), ForeColor=Color.White,Text=text,Cursor=Cursors.Hand};
         button.FlatAppearance.BorderSize=0;
         Controls.Add(button);

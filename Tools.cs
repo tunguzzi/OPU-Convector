@@ -11,10 +11,10 @@ using System.Globalization;
 
 internal sealed partial class MainWindow
 {
-    private async void OpenTools()
+    private async void OpenTools(string tool=null)
     {
         if(ui.Busy)return;
-        string tool;
+        if(tool==null){
         ui.OpenChoice="tools";
         Invalidate();
         try
@@ -26,8 +26,10 @@ internal sealed partial class MainWindow
           }
         }
         finally{ui.OpenChoice="";Invalidate();}
+        }
         try
         {
+            if(tool=="motion"){Configure("motion");return;}
             if(tool=="restore"){RestoreOrder();return;}
             if(tool=="report"){ShowBatchReport();return;}
             if(State.Current==null){PickFiles();return;}
@@ -131,11 +133,10 @@ internal class ToolShelf:PrintDialog
         var mode=Caption(state.Wide?"Макет  /  Рулон":"Konica Minolta AccurioPrint C4065",507,23,313);
         mode.TextAlign=ContentAlignment.MiddleRight;
         mode.ForeColor=WorkspaceView.Ink(tint);
-        Tile("ink","Тонер и каналы","Карта покрытия CMYK и коррекция");
-        Tile("scan","Проверить макеты","Найти проблему на странице");
+
         if(state.Wide)
         {
-            Tile("map","Карта сборки","Схема стыков и размеры частей");
+
             Tile("bleed","Вылет по контуру","Продлить край фигурного макета");
         }
         else
@@ -145,11 +146,8 @@ internal class ToolShelf:PrintDialog
             Tile("vdp","Персонализация","Имена и данные из таблицы");
             Tile("bleed","Восстановить вылеты","Зеркальное продолжение краёв");
         }
-        Tile("compare","Сравнить с результатом","Две страницы в одном масштабе");
-        Tile("card","Карточка заказа","Материал, тираж и параметры в PDF");
-        Tile("job","Сохранить заказ","Настройки без исходных файлов");
-        Tile("restore","Открыть заказ","Восстановить раскладку из файла");
-        int bottom=74+(count/2)*80;
+        Tile("motion","Анимации","Полные, сбалансированные или минимальные");
+        int bottom=74+((count+1)/2)*80;
         var report=ActionButton("Отчёт обработки",24,bottom+4,209,DialogResult.OK);
         report.Click+=(s,e)=>Result="report";
         Caption(available?"":"Добавьте макеты, чтобы начать",255,bottom+10,383);
@@ -163,7 +161,7 @@ internal class ToolShelf:PrintDialog
     {
         int i=count++;
         var tile=new ToolTile(id,label,desc,accent){Left=24+i%2*405,Top=68+i/2*80,
-            Width=395,Height=70,Enabled=available||id=="restore",TabIndex=i};
+            Width=395,Height=70,Enabled=available||id=="motion",TabIndex=i};
         tile.Click+=(s,e)=>{Result=id;DialogResult=DialogResult.OK;};
         Controls.Add(tile);
     }

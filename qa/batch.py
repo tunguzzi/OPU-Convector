@@ -214,11 +214,12 @@ def retry_tiles(root):
     assert 'лист_готовый.pdf' in written and 'баннер' not in written
     assert [p.name for p in out.iterdir()] == ['лист_готовый.pdf']
     report = export(out, jobs, failed)
-    assert report[0] == '2' and len(report[2].splitlines()) == 2 and not report[1] and not report[3], report
+    assert report[0] == '3' and len(report[2].splitlines()) == 3 and not report[1] and not report[3], report
     for i, expected in enumerate([1550, 1500], 1):
         pg = PdfReader(out / f'баннер_часть_{i:03}.pdf').pages[0]
         assert abs(float(pg.mediabox.width)*pg.user_unit/e.POINTS-expected) < .01
-    assert len(list(out.iterdir())) == 3 and not list(out.glob('.opu-*'))
+    assert len(list(out.iterdir())) == 4 and not list(out.glob('.opu-*'))
+    assert '1550' in PdfReader(out/'баннер_карта_сборки.pdf').pages[0].extract_text()
     print('Wide format final write failure isolates the failed group and retries both tiles OK')
 
 

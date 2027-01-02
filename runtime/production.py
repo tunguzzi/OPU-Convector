@@ -117,6 +117,7 @@ class Piece:
     x: float = 0
     y: float = 0
     instance: int = 0
+    creep: float = 0
 
     @property
     def place_key(self):
@@ -439,6 +440,9 @@ def paint_form(p,name,bleed):
     w,h=p.width,p.height
     x,y=p.x+p.margins[0],p.y+p.margins[1]
     scale=1/PT
+    if p.creep:
+        yield f'q {x} {y} {w} {h} re W n {scale} 0 0 {-scale} {x+p.creep} {y+h} cm {name} Do Q'
+        return
     yield f'q {scale} 0 0 {-scale} {x} {y+h} cm {name} Do Q'
     if not bleed:
         return
@@ -616,6 +620,11 @@ def report(action,sources,opt):
                  else p.model+' · исходный' if not p.source.pdf and quality.native(p.source,p.source.settings or opt) else colors['CMYK' if p.model=='CMYK' else 'RGB'] for p in items))
         rows=[f"Формат    {opt.fmt}",f"Страниц    {len(sheets)}", "Размер    "+dims, "Цвет    "+color]
         local_opts=[src.settings or opt for src in sources]
+        if any((item.source.settings or opt).cfg.get('tiles')=='1' and
+               float((item.source.settings or opt).cfg.get('overlap',0))>0 and
+               len(list(tile_rects(*item.size,(item.source.settings or opt).cfg)))>1
+               for item in items):
+            rows.append('Карта сборки    отдельный PDF рядом с результатом')
         if len(set(q.fmt for q in local_opts))>1:
             rows[0]="Форматы    "+", ".join(dict.fromkeys(q.fmt for q in local_opts))
         if len(set(q.color for q in local_opts))>1:
@@ -668,7 +677,7 @@ def report(action,sources,opt):
     counts=[]
     if c['mode']=='roll':
         for item in sheet.pieces:
-            targets.append(f'p{item.place_key},{item.x},{item.y},{item.size[0]},{item.size[1]}')
+            targets.append(f'p{item.place_key},{item.x},{item.y},{item.size[0]},{item.size[1]},{item.dpi:.1f}')
     elif c['mode']=='wide':
         for i,(x,y) in enumerate([] if c.get('hideEye')=='1' else eyelets(p,c,counts)):
             targets.append(f'g{p.key}_{i},{x+p.margins[0]},{y+p.margins[1]},0,0,{x},{y}')

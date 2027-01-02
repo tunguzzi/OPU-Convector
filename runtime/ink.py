@@ -274,6 +274,10 @@ def handle(fields):
         src = e.Source.parse(encoded)
         stamp = _stamp(src.path)
         e.checkpoint()
+        if action == 'plates':
+            import pdfplates
+            names, proof = pdfplates.proof(src, stamp, fields[5])
+            return [_pack(proof, True), *names]
         if action == 'view':
             return [stamp, *_inspect(encoded, limit, dpi, stamp)]
         if action == 'save':

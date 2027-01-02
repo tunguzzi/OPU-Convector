@@ -9,7 +9,7 @@ using System.Windows.Forms;
 internal sealed class Target
 {
     internal string Key;
-    internal float X,Y,W,H,BaseX,BaseY,OverlapX,OverlapY;
+    internal float X,Y,W,H,BaseX,BaseY,OverlapX,OverlapY,Dpi;
     internal RectangleF Bounds;
     internal Target(string data)
     {
@@ -17,6 +17,7 @@ internal sealed class Target
         Key=parts[0];
         var values=parts.Skip(1).Select(value=>float.Parse(value,CultureInfo.InvariantCulture)).ToArray();
         X=values[0]; Y=values[1]; W=values[2]; H=values[3];
+        if(Key.StartsWith("p") && values.Length>4)Dpi=values[4];
         if(Key=="t" && values.Length>=6){OverlapX=values[4];OverlapY=values[5];}
         BaseX=W==0?values[4]:X;
         BaseY=W==0?values[5]:Y;
@@ -48,8 +49,8 @@ internal sealed partial class WorkspaceView
     internal string Density,Warning,EyeCounts;
     internal int MovingRow=-1,Destination=-1;
     internal string SelectedObject="";
-    internal static readonly Rectangle Board=new Rectangle(337,189,710,440);
-    internal Rectangle Viewport {get{return State.Wide?Board:new Rectangle(969,172,444,380);}}
+    internal Rectangle Board {get{return new Rectangle(104,118,925,434+DrawerOffset);}}
+    internal Rectangle Viewport {get{return State.Wide?Board:new Rectangle(104,65,925,487+DrawerOffset);}}
     private PointF anchor;
     internal void FocusZoom(float factor,PointF focus)
     {
@@ -103,74 +104,16 @@ internal sealed partial class WorkspaceView
         for(int i=0;i<3;i++)
             for(int j=0;j<2;j++) Box(x+j*5,y+i*5,2.4f,2.4f,color,1.2f);
     }
-    private void WideList()
-    {
-        Box(16,119,294,591,Panel,13,Edge);
-        Label("Файлы",32,150,180,19,Text,true);
-        Label(State.Roll?"Копии":"Размер",225,150,77,15,Quiet);
-        Box(27,176,272,348,Low,8,Edge);
-        if(State.Files.Count==0)
-            Label("Перетащите макеты",29,335,266,16,Dim,false,true);
-        for(int row=0;row<shown.Count;row++)
-        {
-            int index=State.First+row;
-            var item=shown[row];
-            var f=item.File;
-            float u=RowProgress(item,row);
-            int y=item.Y+(int)Math.Round((item.From-item.Y)*(1-u));
-            string key="file"+index;
-            bool active=State.Selection.Contains(f.Id);
-            Area(key,29,item.Y-27,State.Roll?185:259,55);
-            float strength=Transition("wsel"+row,active,130);
-            int bg=Blend(Blend(Low,Raised,Transition("wover"+row,Hover==key)*.6f),Primary,strength*.58f);
-            Box(29,y-27,259,54,bg,7,Blend(bg,Border,strength));
-            float opacity=item.New?u:1;
-            int subtle=Blend(bg,active?Accent:Dim,opacity);
-            Grip(39,y-6,subtle);
-            Label(f.Name,56,y-9,155,15,Blend(bg,Text,opacity),active);
-            if(State.Roll)QuantityBadge(index,f,item.Y,bg);
-            else Label(f.Size,208,y-9,80,14,Blend(bg,Quiet,opacity));
-            Label(f.DisplayType+"    ·    "+(f.TotalPages>1 ? f.Pages.Length+" стр." : f.Detail),56,y+11,State.Roll?156:220,13,subtle);
-        }
-        SelectionRail();
-        if (State.Files.Count>6)
-        {
-            int h=Math.Max(22,338*6/State.Files.Count);
-            Box(291,180+(338-h)*State.First/(State.Files.Count-6),4,h,Dim,2);
-            Area("scroll",289,177,12,345);
-        }
-        bool activeFile=State.Current!=null;
-        Button("info","Сведения",28,538,135,false,activeFile);
-        Button("remove","Удалить",172,538,126,false,activeFile);
-        Button("split",State.Current!=null && State.Current.Type=="TIFF"?"Страницы TIFF":"Страницы PDF",28,592,270,false,activeFile && State.Current.PageChoice);
-        Button("reset","Сбросить настройки",28,648,270);
-    }
-    private void SideChoice(string id,string label,string value,int y,bool enabled=true)
-    {
-        Label(label,1092,y,140,15,Quiet);
-        Area(id,1221,y-18,187,36,enabled);
-        float u=Transition("choice"+id,OpenChoice==id,120);
-        Box(1221,y-18,187,36,enabled?Low:Panel,7,Blend(Edge,Accent,Math.Max(u,Light(id,enabled))));
-        Label(value,1229,y,155,15,enabled?Text:Dim);
-        int n=(int)Math.Round(3-6*u);
-        Line(enabled?Quiet:Dim,1.5f,1383,y-n,1389,y+n,1395,y-n);
-    }
-    private void Sidebar()
-    {
-        Box(1074,119,350,591,Panel,13,Edge);
-        Label("Параметры макета",1091,150,304,19,Text,true);
-        SizeSidebar();
-    }
     private void BoardImage()
     {
         if (Preview==null)
         {
             if(State.Current==null){EmptyCards(Viewport);return;}
-            if(PreviewMessage=="Подготовка…") Spinner(693,365);
+            if(PreviewMessage=="Подготовка…") Spinner(566,309);
             using(var font=new Font(Typeface,17,FontStyle.Regular,GraphicsUnit.Pixel))
             using(var brush=new SolidBrush(Ink(Dim)))
             using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
-                g.DrawString(PreviewMessage??"Выберите файл",font,brush,new RectangleF(395,380,595,112),fmt);
+                g.DrawString(PreviewMessage??"Выберите файл",font,brush,new RectangleF(203,321,726,112),fmt);
             return;
         }
         DrawProof(BoardArt);
@@ -185,15 +128,46 @@ internal sealed partial class WorkspaceView
             MoveReadout();
             g.Restore(save);
         }
-        if(PreviewMessage=="Подготовка…") Spinner(1021,214);
+        if(PreviewMessage=="Подготовка…") Spinner(1004,146);
     }
+    // Only keep the previous on-screen positions, never copies of the artwork.
+    private Dictionary<string,RectangleF> arrangeFrom;
+    private int arrangeTime;
+    private bool waitingForLayout;
+    internal void BeginArrange()
+    {
+        arrangeFrom=null;
+        if(Still || !State.Roll || Targets.Count>64 || Zoom!=1 || !Pan.IsEmpty)return;
+        var positions=new Dictionary<string,RectangleF>();
+        foreach(var t in Targets)
+            if(t.Key.StartsWith("p") && !t.Bounds.IsEmpty)positions[t.Key]=t.Bounds;
+        if(positions.Count==0)return;
+        arrangeFrom=positions;
+        waitingForLayout=true;
+    }
+    private float ArrangePhase()
+    {
+        if(arrangeFrom==null)return 1;
+        if(!State.Roll || Still || HeldObject!=null || DesiredZoom!=1 || !Pan.IsEmpty ||
+            (PreviewMessage!=null && (!waitingForLayout || PreviewMessage!="Подготовка…")))
+            arrangeFrom=null;
+        if(arrangeFrom==null || waitingForLayout)return 1;
+        float t=Phase(arrangeTime,0,210);
+        if(t>=1)arrangeFrom=null;
+        return t*t*(3-2*t);
+    }
+    private float arrangePhase=1;
     private void BoardArt()
     {
         PixelsPerMM=Math.Min((Board.Width-36)/PaperWidth,(Board.Height-36)/PaperHeight)*Zoom;
         float w=PaperWidth*PixelsPerMM,h=PaperHeight*PixelsPerMM;
         float x=Board.Left+(Board.Width-w)/2+Pan.X, y=Board.Top+(Board.Height-h)/2+Pan.Y;
-        g.DrawImage(Preview,x,y,w,h);
-        DrawTile(x,y,w,h);
+        if(arrangePhase<1)g.FillRectangle(Brushes.White,x,y,w,h);
+        else
+        {
+            g.DrawImage(Preview,x,y,w,h);
+            DrawTile(x,y,w,h);
+        }
         if(State.Roll)
         {
             DarkenMargins(g,x,y,PixelsPerMM,PaperHeight,State.Setup);
@@ -207,7 +181,7 @@ internal sealed partial class WorkspaceView
             if(moving){left+=Shift.X;top+=Shift.Y;}
             if(target.Key=="h")
             {
-                if(!HideHem)
+                if(!HideHem && arrangePhase>=1)
                 {
                     using(var edge=new Pen(Color.FromArgb(170,0,0,0),2.3f))
                     using(var guide=new Pen(Color.White,1.3f))
@@ -233,9 +207,17 @@ internal sealed partial class WorkspaceView
             else
             {
                 var rect=new RectangleF(left,top,target.W*PixelsPerMM,target.H*PixelsPerMM);
+                RectangleF start;
+                if(arrangePhase<1 && arrangeFrom.TryGetValue(target.Key,out start))
+                {
+                    float s=1-arrangePhase;
+                    rect=new RectangleF(rect.X+(start.X-rect.X)*s,rect.Y+(start.Y-rect.Y)*s,
+                        rect.Width+(start.Width-rect.Width)*s,rect.Height+(start.Height-rect.Height)*s);
+                    left=rect.X;top=rect.Y;
+                }
                 target.Bounds=rect;
                 if(!moving && !rect.IntersectsWith(Board))continue;
-                if(moving)
+                if(moving || arrangePhase<1)
                 {
                     var src=new RectangleF(target.X/PaperWidth*Preview.Width,target.Y/PaperHeight*Preview.Height,
                         target.W/PaperWidth*Preview.Width,target.H/PaperHeight*Preview.Height);
@@ -249,87 +231,9 @@ internal sealed partial class WorkspaceView
                     if(tile) pen.DashStyle=DashStyle.Dash;
                     g.DrawRectangle(pen,left,top,rect.Width,rect.Height);
                 }
-                if(State.Roll)RollProblem(rect,x);
+                if(State.Roll && arrangePhase>=1)RollProblem(rect,x);
             }
         }
-    }
-    private void WideBoard()
-    {
-        Box(322,119,740,591,Panel,13,Edge);
-        RollTabs();
-        if(!State.Roll && (Editing!=null || State.Paper!=0) && !Original.IsEmpty)
-        {
-            Label(string.Format("Файл   {0:0.##} × {1:0.##} мм",Original.Width,Original.Height),608,143,225,13,Quiet,false,true);
-            Label("Итог   "+(Dimensions??"—"),608,165,225,14,Text,false,true);
-        }
-        else if(State.Roll)
-        {
-            Label("Рабочая ширина  "+State.Usable.ToString("0.#")+" мм",608,143,225,14,Text,true,true);
-            Label(Dimensions??"",608,165,225,13,Quiet,false,true);
-        }
-        else Label(Dimensions??"",608,154,220,15,Quiet,false,true);
-        Button("minus","−",840,132,45);
-        Button("center",Math.Round(DesiredZoom*100)+"%",891,132,99);
-        Button("plus","+",996,132,50);
-        Box(336,188,712,442,Low,9,Edge);
-        BoardImage();
-        bool active=State.Current!=null;
-        if(!State.Roll)
-        {
-            Button("prev","‹",338,648,45,false,active && State.Page>0);
-            Label(active?(State.Current.Pages[State.Page]+1)+" / "+State.Current.TotalPages:"—",384,670,96,16,Quiet,false,true);
-            Button("next","›",481,648,45,false,active && State.Page+1<State.Current.Pages.Length);
-            Button("rotate","Поворот  "+State.Angle+"°",537,648,171,false,active);
-            Button("deletePage","Убрать стр.",719,648,138,false,active && State.Current.Pages.Length>1);
-            Button("dpi",Density??"DPI",867,648,177);
-        }
-        else
-        {
-            Button("auto","Авто",337,648,104);
-            var target=ActiveTarget;
-            string[] ids=target==null?new string[0]:target.Key.Split('_');
-            string serial=ids.Length>2?(int.Parse(ids[2])+1).ToString():"1";
-            string title=target==null?"Координаты на рулоне":string.Format("Копия {0}    ·    X   {1:0.##} мм    Y   {2:0.##} мм",serial,target.X,target.Y);
-            Button("coords",title,452,648,465,false,target!=null && (decimal)target.W<=State.Usable);
-            Button("dpi","DPI",929,648,116);
-        }
-    }
-    private void WideFooter()
-    {
-        bool active=State.Current!=null;
-        Box(16,722,1408,72,Panel,13,Edge);
-        Button("rollcfg","Рулон   "+State.Setup["rollW"]+" мм",32,736,219);
-        if(State.Roll)
-        {
-            if(active && Preview!=null && PreviewMessage==null)
-                Label(string.Format("Расход   {0:0.###} м   ·   {1:0.##} м²",PaperHeight/1000,PaperHeight*PaperWidth/1e6),267,758,329,16,Quiet);
-        }
-        else if(State.Multi) ToggleAtFooter();
-        else if(State.Separate) Label("Части в отдельных PDF",271,758,317,15,Quiet);
-        else if(State.Mixed) Label("Разные форматы   ·   "+State.OutputCount+" файлов",271,758,317,15,Quiet);
-        int age=unchecked(clock-statusTime);
-        string statusLine=age<4200 || Busy?Status:"";
-
-        string message=!string.IsNullOrEmpty(statusLine)?statusLine:Warning;
-        if(string.IsNullOrEmpty(message) && !State.Roll && State.Setup.On("eyes") && !HideEye)
-            message="Всего "+Targets.Count(a=>a.Key.StartsWith("g"))+"   ·   "+EyeCounts;
-        float amount=1;
-        if(!Busy && !Still && !string.IsNullOrEmpty(statusLine))
-        {
-            amount=Math.Min(Fade(statusTime,170),Math.Max(0,(4200-age)/200f));
-            if(age>=4000)Wake(30);
-        }
-        Label(message??"",601,758+(int)(5*(1-amount)),490,15,Blend(Panel,Accent,amount));
-        if (!string.IsNullOrEmpty(Warning)) Area("warning",599,737,490,42);
-        Button("save",Busy?"Обработка…":State.Roll?"Сохранить рулон в PDF":State.Separate?"Сохранить в папку":State.Mixed?"Сохранить все":"Сохранить "+State.OutputFormat,1101,736,303,true,active && !Busy);
-    }
-    private void ToggleAtFooter()
-    {
-        Area("merge",272,734,316,47);
-        float u=Transition("merge",State.Merge,150);
-        Box(275,745,48,25,Blend(Edge,Primary,u),12,Blend(Edge,Accent,Light("merge")));
-        ToggleThumb(278,748,19,23,u);
-        Label("Объединить в один файл",333,758,259,16);
     }
     private void SortMark()
     {
@@ -367,7 +271,7 @@ internal sealed partial class WorkspaceView
         float screenW=State.Wide?PaperWidth:Preview.Width, screenH=State.Wide?PaperHeight:Preview.Height;
         float ratio=State.Wide
             ? Math.Min((board.Width-36)/screenW,(board.Height-36)/screenH)
-            : Math.Min(420f/screenW,368f/screenH);
+            : Math.Min((board.Width-24f)/screenW,(board.Height-16f)/screenH);
         screenW*=ratio*Zoom; screenH*=ratio*Zoom;
         var bounds=new RectangleF((board.Width-screenW)/2+Pan.X,(board.Height-screenH)/2+Pan.Y,screenW,screenH);
         var visible=RectangleF.Intersect(bounds,new RectangleF(-24,-24,board.Width+48,board.Height+48));

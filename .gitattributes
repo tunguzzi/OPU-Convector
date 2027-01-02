@@ -13,6 +13,7 @@
 *.zip binary
 runtime/** -text
 runtime/*.py text eol=lf
+runtime/brotli.py -text
 runtime/svg2pdf_py/** -diff
 runtime/svg2pdf_py-1.1.0.dist-info/** -diff
 runtime/heif/licenses/** -diff

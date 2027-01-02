@@ -10,7 +10,12 @@ __pycache__/
 /qa_docs/profile/
 /qa_tables/libs/
 /gui.png
+/Digital95.png
+/Wide95.png
+/DigitalFold95.png
+/WideFold95.png
 /CheckUI.exe
 /qa/OrderCheck.exe
 /qa/MotionCheck.exe
+/qa/Screen95.exe
 /test931proof.pdf

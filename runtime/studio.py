@@ -119,17 +119,20 @@ def card(path,opt,sources,material,qty,names):
         for msg in warnings:row(msg)
     c.save()
 
-def assembly(path,opt,src,name):
+def assembly(path,opt,src,name,start=0,automatic=False):
     cfg=opt.cfg
     if cfg.get('mode')!='wide' or cfg.get('tiles')!='1':
         raise ValueError('Во вкладке «Макет» включите деление на части и задайте нахлёст.')
     c=doc(path,'Карта сборки')
-    k=0
+    k=start
     for n in src.pages:
-        e.checkpoint(src)
+        e.checkpoint(None if automatic else src)
         item=p.piece(src,n,opt)
         w,h=item.size
         parts=list(p.tile_rects(w,h,cfg))
+        if automatic and len(parts)<2:
+            k+=1
+            continue
         subtitle=f'{name}    /    Стр. {n+1}    /    {p.mm(w,h)}    /    Частей — {len(parts)}'
         head(c,'Карта сборки',subtitle,True)
         contact(c,14,251,181,'Сборка по рядам слева направо, начиная с верхнего левого угла.',11,True)
@@ -162,7 +165,7 @@ def assembly(path,opt,src,name):
             row-=6.5
         k+=len(parts)
         c.showPage()
-        e.checkpoint(src,True)
+        if not automatic:e.checkpoint(src,True)
     c.save()
 
 def handle(fields):
@@ -239,6 +242,30 @@ def inspect_pdf(pg,angle,drawn,trim,threshold):
             if edge<2:
                 yield ('Текст за обрезом' if edge<0 else 'Текст ближе 2 мм к краю'),box
 
+def missing_bleed(pg, angle, opt, unit):
+    # Compare declared boxes only. No assumption about artwork beyond the trim.
+    if opt.cfg['mode'] not in ('digital','grid'):return
+    required=float(opt.cfg.get('bleed',0)) if opt.cfg['mode']=='grid' else 0
+    trim=pg.get_trimbox(False)
+    if not trim and not required:return
+    trim=trim or pg.get_cropbox()
+    bleed=pg.get_bleedbox(False) or trim
+    from pypdfium2 import PdfPosConv
+    pos=PdfPosConv(pg,(0,0,10000,10000,angle//90))
+    l,b,r,t=trim
+    for gap,line in zip((l-bleed[0],b-bleed[1],bleed[2]-r,bleed[3]-t),
+                        ((l,b,l,t),(l,b,r,b),(r,b,r,t),(l,t,r,t))):
+        available=max(0,gap*unit/e.POINTS)
+        if available>0 and available+.01>=required:continue
+        x,y=pos.to_bitmap(*line[:2])
+        a,d=pos.to_bitmap(*line[2:])
+        box=[max(0,min(x,a)/10000-.012),max(0,min(y,d)/10000-.012),
+             min(1,max(x,a)/10000+.012),min(1,max(y,d)/10000+.012)]
+        if box[2]<=box[0] or box[3]<=box[1]:continue
+        side=('слева' if x<5000 else 'справа') if x==a else ('сверху' if y<5000 else 'снизу')
+        yield f'Вылет PDF {side} · {available:.2f} мм'+(f' из {required:g} мм' if required else ' · не задан'),box
+
+
 def scan(lines):
     sources=[e.Source.parse(s) for s in lines]
     progress(sum(len(s.pages) for s in sources))
@@ -264,6 +291,7 @@ def scan(lines):
                     with e.pdfium.PdfDocument(src.path) as doc:
                         pg=doc[n]
                         try:
+                            for msg,box in missing_bleed(pg,angle,opt,e.pdf_unit(src.path,n)):issue(msg,box)
                             for msg,box in inspect_pdf(pg,angle,(dw*item.width/a,dh*item.height/b),
                                     (item.width,item.height),threshold):
                                 issue(msg,box)

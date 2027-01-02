@@ -27,14 +27,6 @@ internal sealed partial class WorkspaceView
         }
     }
 
-    private void QuantityBadge(int index,Input f,int y,int bg)
-    {
-        string action="qty"+index;
-        Area(action,214,y-25,74,51);
-        float hover=Light(action);
-        Box(218,y-16,65,32,Blend(bg,Primary,hover*.8f),7,Blend(0x70696b,Accent,hover));
-        Label("× "+State.RollQuantity(f),217,y,66,14,White,true,true);
-    }
     private void RollProblem(RectangleF r,float x)
     {
         float left=x+(float)State.Setup["rollL"]*PixelsPerMM;

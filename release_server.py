@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parent / "release"
 STABLE = Path("/workspace/output")
 ASSETS = frozenset({
+    "DigitalWin95.png", "WideWin95.png", "DigitalFoldWin95.png", "WideFoldWin95.png",
+    "ScanWin95.png", "OPU-0.95.zip", "OPU-0.95.exe",
     "Digital933.png", "Wide933.png", "Ink933.png", "Tools933.png",
     "OPU-0.93.3.zip", "OPU-0.93.3.exe", "SHA256SUMS.txt", "OPU-0.93.1.zip",
     "OPU-0.93.zip","OPU-0.93.2.zip","OPU-0.93.2.exe",
@@ -64,6 +66,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         asset = ROOT / name
+        if name in {"OPU-0.93.3.zip","OPU-0.93.3.exe","Digital933.png","Wide933.png","Ink933.png","Tools933.png"}:
+            asset = ROOT.parent.parent / "v0933" / "release" / name
         if name in {"OPU-0.93.2.zip","OPU-0.93.2.exe","Digital092.png","Roll092.png","Wide092.png"}:
             asset = ROOT.parent.parent / "v0932" / "release" / name
         if name == "OPU-0.93.1.zip":

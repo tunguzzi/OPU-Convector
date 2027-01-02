@@ -31,12 +31,7 @@ internal sealed partial class MainWindow
             if(scan)
             {
                 issues=await ProcessJob(new[]{"studio","scan"}.Concat(job.Sources()).ToArray(),"Проверяю выбранные страницы");
-                if(issues.Length==0)
-                {
-                    MessageBox.Show(this,"Проверено страниц — "+job.PageCount+". Замечаний по результатам проверки нет.",
-                        "Проверка макетов",MessageBoxButtons.OK,MessageBoxIcon.Information);
-                    return;
-                }
+
             }
             else
             {
@@ -54,7 +49,17 @@ internal sealed partial class MainWindow
         }
         finally{ui.Busy=false;Invalidate();}
         using(var form=new InspectionDialog(job,processor,ui.Primary,issues,result))
-            if(form.ShowDialog(this)==DialogResult.OK && scan)Navigate(form.FileIndex,form.PageIndex);
+        {
+            var choice=form.ShowDialog(this);
+            if(scan && choice==DialogResult.Retry)
+            {
+                Remember();
+                State.Setup[State.Wide?"dpiWide":"dpiDigital"]=form.Threshold;
+                RefreshPreview();
+                await Inspect("scan");
+            }
+            else if(choice==DialogResult.OK && scan)Navigate(form.FileIndex,form.PageIndex);
+        }
     }
 }
 
@@ -205,6 +210,7 @@ internal sealed class InspectionDialog : StudioDialog
     RectangleF mark;
     float x,y,span=1;
     internal int FileIndex,PageIndex;
+    internal decimal Threshold;
 
     internal InspectionDialog(Job data,Processor worker,int color,string[] rows,Input output)
         :base(output==null?"Проверка макетов":"Сравнение с результатом",color,worker)
@@ -218,7 +224,9 @@ internal sealed class InspectionDialog : StudioDialog
         if(output==null)
         {
             second.Text="Замечания   ·   "+issues.Length/4;
-            Caption("Выберите пункт, чтобы увидеть его на странице.",508,43,469);
+            Caption("Порог DPI",508,43,113);
+            var limit=Number(620,43,105,20,1200,job.Setup[job.Wide?"dpiWide":"dpiDigital"]);
+            ActionButton("Проверить заново",745,34,233,DialogResult.Retry).Click+=(s,e)=>Threshold=limit.Value;
             list=new ListBox{Left=508,Top=82,Width=470,Height=397,IntegralHeight=false,BorderStyle=BorderStyle.None,
                 BackColor=left.BackColor,ForeColor=Color.White,DrawMode=DrawMode.OwnerDrawFixed,ItemHeight=58};
             list.DrawItem+=PaintIssue;
@@ -228,7 +236,13 @@ internal sealed class InspectionDialog : StudioDialog
             list.DoubleClick+=(s,e)=>DialogResult=DialogResult.OK;
             AcceptButton=ActionButton("К странице",824,563,154,DialogResult.OK);
             Caption("Исходник с учётом поворота",22,43,465);
-            Shown+=(s,e)=>list.SelectedIndex=0;
+            if(issues.Length==0)
+            {
+                list.Items.Add("Замечаний нет");
+                list.Enabled=false;
+                Shown+=(s,e)=>{first.Text=job.Current.Name;Schedule();};
+            }
+            else Shown+=(s,e)=>list.SelectedIndex=0;
         }
         else
         {
@@ -262,6 +276,11 @@ internal sealed class InspectionDialog : StudioDialog
     void PaintIssue(object sender,DrawItemEventArgs e)
     {
         if(e.Index<0)return;
+        if(issues.Length==0)
+        {
+            TextRenderer.DrawText(e.Graphics,"Проверено страниц "+job.PageCount+" · Замечаний нет",Font,e.Bounds,Color.LightGreen);
+            return;
+        }
         int i=e.Index*4;
         var r=e.Bounds;
         using(var brush=new SolidBrush((e.State&DrawItemState.Selected)!=0?WorkspaceView.Ink(Primary):list.BackColor))
@@ -284,8 +303,11 @@ internal sealed class InspectionDialog : StudioDialog
         var b=issues[i+3].Split(',').Select(v=>float.Parse(v,CultureInfo.InvariantCulture)).ToArray();
         mark=RectangleF.FromLTRB(b[0],b[1],b[2],b[3]);
         left.Clear();
-        span=1;
-        ZoomAt(new PointF(.5f,.5f),0);
+        span=Math.Min(1,Math.Max(.125f,Math.Max(mark.Width,mark.Height)*1.6f));
+        x=Math.Max(0,Math.Min(1-span,mark.Left+(mark.Width-span)/2));
+        y=Math.Max(0,Math.Min(1-span,mark.Top+(mark.Height-span)/2));
+        zoom.Text=(1/span).ToString("0.#")+"×";
+        Schedule();
     }
     void ZoomAt(PointF at,int direction)
     {
@@ -293,7 +315,7 @@ internal sealed class InspectionDialog : StudioDialog
         span=Math.Min(1,Math.Max(1f/32,span*(direction==0?1:direction>0?.5f:2)));
         x=Math.Max(0,Math.Min(1-span,x+at.X*old-(direction==0?.5f:at.X)*span));
         y=Math.Max(0,Math.Min(1-span,y+at.Y*old-(direction==0?.5f:at.Y)*span));
-        zoom.Text=(1/span)+"×";
+        zoom.Text=(1/span).ToString("0.#")+"×";
         Schedule();
     }
     SizeF Physical(string source,int angle)
@@ -311,7 +333,7 @@ internal sealed class InspectionDialog : StudioDialog
         var crop=string.Format(CultureInfo.InvariantCulture,"{0},{1},{2},{3}",x,y,x+span,y+span);
         var region=RectangleF.Intersect(new RectangleF(x,y,span,span),mark);
         if(!region.IsEmpty)region=new RectangleF((region.X-x)/span,(region.Y-y)/span,region.Width/span,region.Height/span);
-        var issue=result==null?issues[list.SelectedIndex*4+2]:"";
+        var issue=result==null && list.SelectedIndex>=0?issues[list.SelectedIndex*4+2]:"";
         return await Task.Run<Action>(()=>
         {
             var one=Worker.Request("studio","compare",a,crop);

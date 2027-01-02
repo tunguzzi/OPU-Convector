@@ -220,6 +220,17 @@ def render(sheet,opt,tile=None):
         for _,cmd in p.markings(item,local,sheet.bleed,opt.cfg,1.35/min(sx,sy)):
             commands.append('q '+cmd+' Q')
     background=_background(tuple(records),view,size,sheet.bleed,bool(tile))
+    if any(item.creep for item in sheet.pieces):
+        image=background.copy()
+        for item in sheet.pieces:
+            left=round(item.x*sx)
+            right=round((item.x+item.width)*sx)
+            delta=round(item.creep*sx)
+            if not delta:continue
+            image.paste('white',(left,0,right,size[1]))
+            a,b=max(left,left-delta),min(right,right-delta)
+            if b>a:image.paste(background.crop((a,0,b,size[1])),(a+delta,0))
+        background=image
     if not commands:
         return background
     # Use the same vector marks as the print job, with a transparent background.

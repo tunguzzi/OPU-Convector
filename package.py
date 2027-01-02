@@ -4,7 +4,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import hashlib
 import shutil
 
-version = '0.93.3'
+version = '0.95'
 exe = Path(f'OPU-{version}.exe')
 release = Path('release')
 release.mkdir(exist_ok=True)
@@ -24,6 +24,12 @@ def stage(path):
     dest = release / path.name
     if dest.exists() and dest.samefile(path):
         return
+    if path == exe and not dest.exists():
+        try:
+            dest.hardlink_to(path)
+            return
+        except OSError:
+            pass
     shutil.copyfile(path, dest)
 
 with ZipFile(archive, 'w', compression=ZIP_DEFLATED, compresslevel=5) as z:
@@ -46,7 +52,8 @@ with ZipFile(archive) as z:
     print('ZIP verified:', len(names), 'entries')
 
 stage(exe)
-for name in ['Tools933.png', 'Digital933.png', 'Wide933.png', 'Ink933.png', 'mark.png', 'index.html']:
+for name in ['DigitalWin95.png', 'WideWin95.png', 'DigitalFoldWin95.png', 'WideFoldWin95.png',
+             'ScanWin95.png', 'mark.png', 'index.html']:
     stage(Path(name))
 lines = []
 for artifact in [release / exe, archive]:

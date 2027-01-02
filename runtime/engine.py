@@ -581,6 +581,22 @@ def jobs(sources, opt, mode):
                 yield result_name(src.stem, local), [src]
 
 
+def auto_maps(group,opt):
+    if opt.cfg.get('press') or not any((s.settings or opt).cfg.get('tiles')=='1' for s in group):
+        return
+    offset=0
+    for src in group:
+        local=src.settings or opt
+        cfg=local.cfg
+        if cfg.get('mode')=='wide' and cfg.get('tiles')=='1' and local.fmt=='PDF':
+            total=sum(1 for n in src.pages for _ in production.tile_rects(*production.piece(src,n,local).size,cfg))
+            if total>len(src.pages) and float(cfg['overlap'])>0:
+                yield src,local,offset
+            offset+=total
+        else:
+            offset+=len(src.pages)
+
+
 def export(sources, opt, mode, dest, folder, report=False, retry=None):
     plan = list(jobs(sources, opt, mode))
     # A retry keeps the original job sequence, including page numbers and prefixes.
@@ -598,9 +614,9 @@ def export(sources, opt, mode, dest, folder, report=False, retry=None):
     reserved = set()
     with tempfile.TemporaryDirectory(dir=root, prefix=".opu-") as staging:
         tasks = []
-        def reserve(name,ext):
-            target = root/(name+"."+ext) if folder else dest
-            if folder:
+        def reserve(name,ext,sidecar=False):
+            target = root/(name+"."+ext) if folder or sidecar else dest
+            if folder or sidecar:
                 suffix = 2
                 while str(target).casefold() in reserved or target.exists():
                     target = root/f"{name} ({suffix}).{ext}"
@@ -628,6 +644,14 @@ def export(sources, opt, mode, dest, folder, report=False, retry=None):
                 # Merge consumes global roll positions. Each artwork keeps its own settings.
                 local=opt if mode=="merge" else (group[0].settings or opt)
                 ext={"PDF":"pdf","TIFF":"tiff","JPEG":"jpg","PNG":"png"}[local.fmt]
+                # Stage maps first so an existing user-selected PDF is only replaced
+                # after every sidecar has been committed successfully.
+                for art,setting,offset in auto_maps(group,local):
+                    import studio
+                    base=name if folder else dest.stem
+                    if len(group)>1:base+='_'+art.stem
+                    tmp=reserve(base+'_карта_сборки','pdf',True)
+                    studio.assembly(tmp,setting,art,art.name,offset,True)
                 if (mode=="batch" and local.cfg.get("tiles")=="1" and local.cfg.get("separate")=="1"):
                     if not folder:
                         raise ValueError("Выберите папку для сохранения частей.")
@@ -666,9 +690,9 @@ def export(sources, opt, mode, dest, folder, report=False, retry=None):
             moved = []
             try:
                 for tmp, target in outputs:
-                    if folder and target.exists():
+                    if (folder or target!=dest) and target.exists():
                         raise FileExistsError(f'Файл уже существует: {target.name}')
-                    if folder:
+                    if folder or target!=dest:
                         tmp.rename(target)
                     else:
                         tmp.replace(target)
@@ -710,6 +734,11 @@ def archive(source, opt, separate, dest):
             path = root / f"{result_name(prefix, opt)}.pdf"
             save_pdf([source], opt, path)
             files.append(path)
+        for art,setting,offset in auto_maps([source],opt):
+            import studio
+            diagram=root/(prefix+'_карта_сборки.pdf')
+            studio.assembly(diagram,setting,art,art.name,offset,True)
+            files.append(diagram)
         checkpoint()
         method = archives.create(files, output)
         checkpoint()

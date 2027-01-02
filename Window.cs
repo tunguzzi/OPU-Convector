@@ -11,9 +11,9 @@ using System.Runtime.InteropServices;
 
 [assembly:System.Reflection.AssemblyTitle("ОПУ Конвектор")]
 [assembly:System.Reflection.AssemblyProduct("ОПУ Конвектор")]
-[assembly:System.Reflection.AssemblyVersion("0.93.3.0")]
-[assembly:System.Reflection.AssemblyInformationalVersion("0.93.3")]
-[assembly:System.Reflection.AssemblyFileVersion("0.93.3.0")]
+[assembly:System.Reflection.AssemblyVersion("0.95.0.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("0.95")]
+[assembly:System.Reflection.AssemblyFileVersion("0.95.0.0")]
 
 internal sealed partial class MainWindow : Form
 {
@@ -25,9 +25,10 @@ internal sealed partial class MainWindow : Form
     private Job otherJob=new Job {Wide=true};
     private float otherZoom=1;
     private PointF otherPan;
-    private bool cinema;
+    private bool cinema,otherFolded;
+    private int otherMotion=1;
     private bool previousFull;
-    private readonly Timer previewTimer = new Timer { Interval = 45 };
+    private readonly Timer previewTimer = new Timer { Interval = 18 };
     private readonly Timer frameTimer = new Timer { Interval=16 };
     private readonly Timer expireTimer=new Timer();
     private int revision;
@@ -61,7 +62,7 @@ internal sealed partial class MainWindow : Form
     private MainWindow()
     {
         previewProcessor=new Processor(processor);
-        Text = "ОПУ Конвектор 0.93.3";
+        Text = "ОПУ Конвектор 0.95";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         FormBorderStyle = FormBorderStyle.None;
         BackColor = WorkspaceView.Ink(WorkspaceView.Canvas);
@@ -72,6 +73,7 @@ internal sealed partial class MainWindow : Form
         KeyPreview = true;
         Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
         Bounds = Fit(area,.90);
+        Shown+=(s,e)=>ConfigureBackdrop();
         ui.Enter();
         frameTimer.Tick += (s,e) => {
             if (!ui.Animating || closing || WindowState==FormWindowState.Minimized || !Visible || !Enabled) frameTimer.Stop();
@@ -396,10 +398,10 @@ internal sealed partial class MainWindow : Form
                 var notices=docs.SelectMany(f=>(f.ImportWarning??"").Split('\n')).Where(t=>t.Length>0).Distinct().ToList();
                 if(notices.Count>0)review[2]=(string.Join("\n",notices)+"\n"+review[2]).Trim();
             }
-            if (archive) summary+="\nRAR    "+(split?"По одному PDF на исходную страницу":"Один PDF");
+            if (archive) summary=summary.Replace("отдельный PDF рядом с результатом","отдельный PDF в архиве")+"\nRAR    "+(split?"По одному PDF на исходную страницу":"Один PDF");
             ui.Busy=false;ui.Status="";Invalidate();
             using(var dialog=new ReviewDialog("Проверка перед сохранением",summary,review[2],ui.Primary,false,review[0]=="1"))
-                if(dialog.ShowDialog(this)!=DialogResult.OK) {if(press!=null)BeginInvoke(new Action(()=>{if(press.Options.Contains("press=mixed")) OpenMixed(); else OpenPress(press.Options.Contains("press=book"));}));return;}
+                if(dialog.ShowDialog(this)!=DialogResult.OK) {if(press!=null)BeginInvoke(new Action(()=>{if(press.Options.Contains("press=mixed")) OpenMixed(); else OpenPress(press.Options.Contains("press=book"),press.Options.Contains("press=stack"));}));return;}
         }
         catch(OperationCanceledException) {return;}
         catch(Exception ex)
@@ -465,7 +467,7 @@ internal sealed partial class MainWindow : Form
             else
             {
                 ui.Status=archive?"Готово  ·  PDF в архиве  "+result[0]+(result[1]=="store"?"  ·  RAR без сжатия":"  ·  Сжато в RAR")
-                                  :"Сохранено  ·  "+Path.GetFileName(destination);
+                                  :result[0]!="1"?"Сохранено с картой сборки  ·  "+result[0]+" PDF":"Сохранено  ·  "+Path.GetFileName(destination);
                 var report=new BatchRun(false){Destination=Path.GetDirectoryName(destination)};
                 report.Success.Add(Path.GetFileName(destination)+(archive?"   ·   PDF в архиве "+result[0]:""));
                 ShowIssues(report);
@@ -530,7 +532,8 @@ internal sealed partial class MainWindow : Form
 
     private int Choose(string id, string[] options, int current, int width, int cols=1)
     {
-        Rectangle area=ui.Areas[id];
+        Rectangle area;
+        if(!ui.Areas.TryGetValue(id,out area))return -1;
         var anchor=PointToScreen(ui.Physical(area.Location));
         ui.OpenChoice=id;
         Invalidate();
@@ -622,6 +625,10 @@ internal sealed partial class MainWindow : Form
         {
             case "digital": case "wide":
                 if (State.Wide==(id=="wide")) return;
+                int level=WorkspaceView.MotionLevel;
+                WorkspaceView.MotionLevel=otherMotion;otherMotion=level;
+                ui.MotionEnabled=WorkspaceView.MotionAllowed();
+                bool folded=ui.Folded;ui.Folded=otherFolded;otherFolded=folded;
                 Job old=State; ui.State=otherJob; otherJob=old;
                 var list=history; history=otherHistory; otherHistory=list;
                 ui.CanUndo=history.Count>0;
@@ -631,7 +638,16 @@ internal sealed partial class MainWindow : Form
                 ui.SelectedObject=State.Roll && State.Current!=null?"p"+State.Current.Id+"_"+State.Current.Pages[State.Page]:"";
                 ui.Status="";ui.Enter();
                 break;
+            case "drawer":ui.Folded=!ui.Folded;Invalidate();return;
+            case "motion":
+                int effects=Choose("tools",new[]{"Полные","Сбалансированные","Минимальные"},WorkspaceView.MotionLevel,252);
+                if(effects>=0){WorkspaceView.MotionLevel=effects;ui.MotionEnabled=WorkspaceView.MotionAllowed();Invalidate();}
+                return;
             case "tools": OpenTools();return;
+            case "material":case "stock":Setup("rollcfg");return;
+            case "ink":OpenInk();return;
+            case "scan":OpenTools("scan");return;
+            case "book":OpenPress(true);return;
             case "preset": Preset();return;
             case "quantity": Estimate();return;
             case "coords": Coordinates();return;
@@ -656,12 +672,13 @@ internal sealed partial class MainWindow : Form
                 Remember();State.Paper=0;State.CustomWidth=210;State.CustomHeight=297;
                 State.Landscape=false;State.Commit("size");break;
             case "rollqty":SetRollQuantity(State.Selected);return;
-            case "auto": Remember(); State.Setup.Forget("p"); ui.Center(); break;
+            case "auto": ui.BeginArrange(); Remember(); State.Setup.Forget("p"); ui.Center(); break;
             case "grid":
                 if(State.Current==null){Setup(id);return;}
-                int layout=Choose("grid",new[]{"Копии на листе","Двусторонняя печать","Брошюра","Разные макеты на листе"},-1,264);
+                int layout=Choose("grid",new[]{"Копии на листе","Двусторонняя печать","Брошюра","Разные макеты на листе","Стопками под резку"},-1,282);
                 if(layout==0)Setup("grid");
-                if(layout==3)OpenMixed();
+                if(layout==4)OpenPress(false,true);
+                else if(layout==3)OpenMixed();
                 else if(layout>0)OpenPress(layout==2);
                 return;
             case "eye": case "hem": case "cutset": case "tiles": case "rollcfg": case "dpi":
@@ -762,7 +779,7 @@ internal sealed partial class MainWindow : Form
         }
         switch(id)
         {
-            case "drop": case "add": PickFiles(); break;
+            case "canvasDrop": case "drop": PickFiles(); break;
             case "undo": Undo(); break;
             case "up": MoveItem(-1); break;
             case "down": MoveItem(1); break;
@@ -796,7 +813,7 @@ internal sealed partial class MainWindow : Form
 
     private void ScrollTo(Point pt)
     {
-        double fraction=State.Wide?(Logical(pt).Y-177)/344.0:(Logical(pt).Y-280)/266.0;
+        double fraction=(Logical(pt).Y-ui.ListTop)/(6.0*ui.ListStep);
         State.First=(int)Math.Round(Math.Min(1,Math.Max(0,fraction))*Math.Max(0,State.Files.Count-6));
         Invalidate();
     }
@@ -884,7 +901,11 @@ internal sealed partial class MainWindow : Form
         {
             case "rollcfg":return "Ширина материала, непечатаемые поля и интервал";
             case "coords":return "Точные координаты от левого верхнего угла рулона";
-            case "preset":return "Сохранить или применить параметры этого раздела";
+            case "preset":return "Пресеты · сохранить или применить параметры раздела";
+            case "scan":return "Проверить макеты · порог DPI и замечания по страницам\n"+ui.Warning;
+            case "ink":return "Тонер и каналы · цветоделение PDF и лимит покрытия";
+            case "book":return "Брошюра · спуск и компенсация толщины бумаги";
+            case "drawer":return ui.Folded?"Показать параметры макета":"Скрыть параметры макета";
             case "quantity":return "Расчёт расхода материала с запасом";
             case "zoom":return "Развернуть или восстановить окно  ·  F11 — полный экран";
             case "warning": return ui.Warning;
@@ -901,16 +922,16 @@ internal sealed partial class MainWindow : Form
             case "split": return "Выбор страниц  ·  Ctrl+P";
             case "cancelJob":return "Отменить обработку  ·  Esc";
             case "cut": return "Чёрная линия на отдельном слое PDF. Тип линии выбирается в разделе «Рез». В растровых форматах она станет частью изображения.";
-            case "grid": return "Копии, двусторонняя раскладка и брошюры";
+            case "grid": return "Раскладка и спуск · копии, лицо и оборот, брошюра, стопки под резку";
             case "dpi": return "Порог предупреждения о низком разрешении";
             case "info": return "Размер, DPI, страницы и встроенный ICC";
-            case "rotate": return "Повернуть выбранную страницу по часовой стрелке";
+            case "rotate": return "Поворот страницы · сейчас "+State.Angle+"°";
             case "center": return "Вписать макет. Для перемещения холста зажмите Shift";
             case "auto": return "Выбрать наиболее компактную из рассчитанных раскладок и сбросить ручные координаты";
-            case "drop": return "Перетащите файлы или щёлкните для выбора";
+            case "canvasDrop": case "drop": return "Перетащите файлы или щёлкните для выбора";
             case "digital": return "Цифровая печать";
             case "wide": return "Широкоформатная печать";
-            case "tools": return "Подготовка заказа и проверка печати  ·  Ctrl+T";
+            case "tools": return "Инструменты  ·  Ctrl+T";
             case "add": return "Добавить макеты, документы или архивы  ·  Ctrl+O";
             case "deletePage": return "Исключить страницу из результата";
             case "reset": return "Сбросить параметры конвертации";
@@ -926,7 +947,7 @@ internal sealed partial class MainWindow : Form
         int dx=pt.X-downPoint.X,dy=pt.Y-downPoint.Y;
         if(!ui.Busy && rowStart>=0 && (Math.Abs(dx)+Math.Abs(dy)>5 || ui.MovingRow>=0))
         {
-            int y0=State.Wide?178:279, step=State.Wide?57:45;
+            int y0=ui.ListTop,step=ui.ListStep;
             if(Environment.TickCount-scrollTime>130)
             {
                 if(pt.Y<y0 && State.First>0) State.First--;
@@ -959,7 +980,14 @@ internal sealed partial class MainWindow : Form
             return;
         }
         DetectEdge(e.Location);
-        string hit=ui.Hit(Logical(e.Location));
+        string hit=ui.Hit(pt);
+        if(WorkspaceView.MotionLevel==0 && ui.MotionEnabled && hit==ui.Hover && Math.Abs(pt.X-ui.Pointer.X)>2)
+        {
+            Rectangle rect;
+            if(ui.Areas.TryGetValue(hit,out rect) && rect.Height<=50)
+                Invalidate(new Rectangle(ui.Physical(rect.Location),new Size((int)(rect.Width*ui.Scale)+3,(int)(rect.Height*ui.Scale)+3)));
+        }
+        ui.Pointer=pt;
         if (edgeX!=0 && edgeY!=0) Cursor=edgeX==edgeY ? Cursors.SizeNWSE : Cursors.SizeNESW;
         else if (edgeX!=0) Cursor=Cursors.SizeWE;
         else if (edgeY!=0) Cursor=Cursors.SizeNS;
@@ -982,6 +1010,16 @@ internal sealed partial class MainWindow : Form
         if (e.Button!=MouseButtons.Left) return;
         var id=pressed;
         bool drag=moving || resizing || scrolling || panning;
+        if(moving && !ui.Full)
+        {
+            var display=Screen.FromPoint(Cursor.Position);
+            if(Cursor.Position.Y<=display.WorkingArea.Top+5 && Cursor.Position.Y<startMouse.Y-4)
+            {
+                restored=initial;
+                Bounds=display.WorkingArea;
+                ui.Full=true;
+            }
+        }
         var target=ui.HeldObject;
         var shift=ui.Shift;
         int original=ui.MovingRow, destination=ui.Destination;
@@ -993,7 +1031,7 @@ internal sealed partial class MainWindow : Form
         if(original>=0)
         {
             if(destination==original || destination<0 || original>=State.Files.Count || destination>=State.Files.Count) return;
-            if(!new Rectangle(15,120,State.Wide?300:930,495).Contains(Logical(e.Location))) return;
+            if(!ui.FileRegion.Contains(Logical(e.Location))) return;
             Remember();
             Input item=State.Files[original];
             State.Files.RemoveAt(original);
@@ -1052,7 +1090,7 @@ internal sealed partial class MainWindow : Form
         {
             AdjustZoom(direction>0?1.18f:1/1.18f,Logical(e.Location)); return;
         }
-        if (Logical(e.Location).X>950) Navigate(State.Selected,State.Page-direction);
+        if (Logical(e.Location).X<1048) Navigate(State.Selected,State.Page-direction);
         else Navigate(State.Selected-direction,0);
     }
 
@@ -1077,8 +1115,7 @@ internal sealed partial class MainWindow : Form
         }
         if(e.KeyCode==Keys.D0 && e.Control){ui.Center();Invalidate();return;}
         if (e.Control && e.KeyCode==Keys.Z) Undo();
-        if(e.Control && e.Shift && e.KeyCode==Keys.S){SaveOrder();return;}
-        if(e.Control && e.Shift && e.KeyCode==Keys.O){RestoreOrder();return;}
+        if(e.Control && e.Shift && (e.KeyCode==Keys.S || e.KeyCode==Keys.O))return;
         if (e.Control && e.KeyCode==Keys.O) PickFiles();
         if(e.Control && e.KeyCode==Keys.T){OpenTools();return;}
         if(e.Control && e.KeyCode==Keys.B && !State.Wide && State.Current!=null)OpenPress(true);
@@ -1125,7 +1162,7 @@ internal sealed partial class MainWindow : Form
         if (ClientSize.Width>0 && ClientSize.Height>0 && !closing)
         {
             ui.FastPaint=panning || resizing;
-            ui.Draw(e.Graphics,ClientSize.Width,ClientSize.Height,e.ClipRectangle);
+            PaintSurface(e);
             int delay=ui.StatusDelay;
             if(delay>0 && !expireTimer.Enabled){expireTimer.Interval=delay;expireTimer.Start();}
             if (ui.Animating && Enabled && Visible && WindowState!=FormWindowState.Minimized)
@@ -1147,6 +1184,7 @@ internal sealed partial class MainWindow : Form
         }
         FinishSize(false);
         closing=true;
+        if(surface!=null)surface.Dispose();
         expireTimer.Dispose();
         ui.ReleaseResources();
         frameTimer.Dispose();

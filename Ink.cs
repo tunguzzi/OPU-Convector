@@ -34,6 +34,10 @@ internal sealed class InkDialog : PrintDialog
     readonly Label title,stats,area,method,meta,alert,message,legend;
     readonly NumericUpDown cap,dpi;
     readonly Button prev,next,save,close,check;
+    readonly Button separations,coverage,solo,showAll;
+    readonly CheckedListBox channels;
+    readonly Control[] adjustmentControls,channelControls;
+    bool channelMode,filling;
     readonly CheckBox all;
     readonly Timer timer=new Timer {Interval=360};
     int page;
@@ -61,10 +65,22 @@ internal sealed class InkDialog : PrintDialog
         ClientSize=new Size(Math.Min(ClientSize.Width,screen.Width-20),Math.Min(ClientSize.Height,screen.Height-58));
 
         Caption(Text,22,12,212,true);
-        title=Caption("",237,12,720);
+        title=Caption("",237,12,source.Type=="PDF"?370:720);
         preview=new PictureBox{Left=22,Top=56,Width=515,Height=392,SizeMode=PictureBoxSizeMode.Zoom,
             BackColor=WorkspaceView.Ink(WorkspaceView.Low)};
         Controls.Add(preview);
+        reveal.Tick+=(s,e)=>{
+            if(unchecked(Environment.TickCount-shownAt)>=140)reveal.Stop();
+            preview.Invalidate();
+        };
+        preview.Paint+=(s,e)=>{
+            if(!reveal.Enabled)return;
+            int age=unchecked(Environment.TickCount-shownAt);
+            if(age<0 || age>=140)return;
+            float t=1-age/140f;
+            using(var tint=new SolidBrush(Color.FromArgb((int)(135*t*t),preview.BackColor)))
+                e.Graphics.FillRectangle(tint,preview.ClientRectangle);
+        };
         plates=new ComboBox{Left=22,Top=463,Width=277,DropDownStyle=ComboBoxStyle.DropDownList,
             FlatStyle=FlatStyle.Flat,BackColor=WorkspaceView.Ink(WorkspaceView.Raised),ForeColor=Color.White};
         Controls.Add(plates);
@@ -76,6 +92,7 @@ internal sealed class InkDialog : PrintDialog
         legend=Caption("",22,507,516);
         message=Caption("",22,544,515);message.Height=65;message.AutoEllipsis=false;
 
+        var common=new HashSet<Control>(Controls.Cast<Control>());
         Caption(job.Wide?"Широкоформатная печать":"Konica Minolta AccurioPrint C4065",560,50,403,true);
         Caption("Лимит CMYK, %",560,90,189);
         cap=Number(560,119,100,400,limit);
@@ -103,6 +120,32 @@ internal sealed class InkDialog : PrintDialog
         save=ActionButton("Исправить в TIFF…",717,519,245,DialogResult.None);
         save.BackColor=WorkspaceView.Ink(color);
         save.Click+=(s,e)=>SaveCopy();
+        adjustmentControls=Controls.Cast<Control>().Where(c=>!common.Contains(c)).ToArray();
+        if(source.Type=="PDF")
+        {
+            channelMode=true;
+            separations=ActionButton("Каналы PDF",620,6,168,DialogResult.None);
+            coverage=ActionButton("Покрытие",796,6,166,DialogResult.None);
+            separations.Click+=(s,e)=>SwitchTab(true);
+            coverage.Click+=(s,e)=>SwitchTab(false);
+            var heading=Caption("Видимые краски",560,58,402,true);
+            channels=new CheckedListBox{Left=560,Top=98,Width=402,Height=245,BorderStyle=BorderStyle.None,
+                CheckOnClick=true,IntegralHeight=false,HorizontalScrollbar=true,
+                BackColor=WorkspaceView.Ink(WorkspaceView.Low),ForeColor=Color.White};
+            Controls.Add(channels);
+            channels.ItemCheck+=(s,e)=>{if(!filling)QueueChannels();};
+            solo=ActionButton("Только выбранный",560,356,223,DialogResult.None);
+            showAll=ActionButton("Включить все",793,356,169,DialogResult.None);
+            solo.Click+=(s,e)=>SelectChannels(channels.SelectedIndex);
+            showAll.Click+=(s,e)=>SelectChannels(-1);
+            var about=Caption("Плашки выделены красным. Один канал показан в оттенках серого. Чем темнее, тем больше краски.",560,402,402);
+            about.Height=78;about.AutoEllipsis=false;
+            var help=Caption("Для проверки лимита тонера и экспорта TIFF откройте «Покрытие».",560,490,402);
+            help.Height=61;help.AutoEllipsis=false;
+            var note=Caption("Только просмотр",22,464,268,true);
+            channelControls=new Control[]{heading,channels,solo,showAll,about,help,note};
+            ApplyTab();
+        }
         close=ActionButton("Закрыть",560,571,147,DialogResult.None);
         close.Click+=(s,e)=>{if(running)Stop();else Close();};
         Caption("До раскладки и разметки",717,579,245);
@@ -110,21 +153,76 @@ internal sealed class InkDialog : PrintDialog
         close.DialogResult=DialogResult.None;
         timer.Tick+=(s,e)=>{timer.Stop();Run(null);};
         FormClosing+=(s,e)=>{if(running){e.Cancel=true;closing=true;Stop();}};
-        FormClosed+=(s,e)=>{timer.Dispose();ReplaceImage(null);};
+        FormClosed+=(s,e)=>{timer.Dispose();ReplaceImage(null);reveal.Dispose();};
         Shown+=(s,e)=>{timer.Stop();Run(null);};
         Changed();
         timer.Stop();
     }
 
+    void SwitchTab(bool showChannels)
+    {
+        if(running || channelMode==showChannels)return;
+        channelMode=showChannels;
+        ApplyTab();
+        Changed();timer.Stop();Run(null);
+    }
+
+    void ApplyTab()
+    {
+        foreach(var c in adjustmentControls)c.Visible=!channelMode;
+        all.Visible=source.Pages.Length>1 && !channelMode;
+        foreach(var c in channelControls)c.Visible=channelMode;
+        plates.Visible=!channelMode;
+        separations.BackColor=WorkspaceView.Ink(channelMode?Primary:WorkspaceView.Raised);
+        coverage.BackColor=WorkspaceView.Ink(channelMode?WorkspaceView.Raised:Primary);
+    }
+
+    void SelectChannels(int index)
+    {
+        filling=true;
+        for(int i=0;i<channels.Items.Count;i++)channels.SetItemChecked(i,index<0 || index==i);
+        filling=false;
+        QueueChannels();
+    }
+
+    void QueueChannels()
+    {
+        timer.Stop();timer.Interval=65;timer.Start();
+    }
+
+    async Task ReadChannels()
+    {
+        string mask=string.Concat(Enumerable.Range(0,channels.Items.Count).Select(i=>channels.GetItemChecked(i)?"1":"0"));
+        string item=source.Serialize(page);
+        message.Text="Готовлю цветоделения PDF…";
+        var data=await Task.Run(()=>worker.Request("ink","plates",item,"300","300",mask));
+        if(mask.Length==0)
+        {
+            filling=true;
+            try
+            {
+                foreach(string name in data.Skip(1))channels.Items.Add(name,true);
+                channels.SelectedIndex=0;
+            }
+            finally{filling=false;}
+        }
+        using(var stream=new MemoryStream(Convert.FromBase64String(data[0])))
+        using(var image=Image.FromStream(stream))ReplaceImage(new Bitmap(image));
+        legend.Text="CMYK    ·    Плашки  "+(channels.Items.Count-4)+"    ·    Включено  "+channels.CheckedItems.Count+" из "+channels.Items.Count;
+        legend.ForeColor=WorkspaceView.Ink(WorkspaceView.Quiet);
+        message.Text="Цветоделение Ghostscript. Цвета RGB в PDF пересчитываются в CMYK. На печатной машине результат зависит от профиля.";
+    }
+
     void Changed()
     {
         info=null;
+        if(channels!=null)channels.Items.Clear();
         ReplaceImage(null);
         title.Text=source.Name+"    ·    Страница "+(source.Pages[page]+1)+" из "+source.TotalPages;
         meta.Text=stats.Text=area.Text=alert.Text=method.Text=legend.Text="";
         message.Text="Пересчёт…";
         EnableActions();
-        timer.Stop();timer.Start();
+        timer.Stop();timer.Interval=channelMode?70:360;timer.Start();
     }
 
     void EnableActions()
@@ -134,13 +232,26 @@ internal sealed class InkDialog : PrintDialog
         save.Enabled=!running && info!=null && (info[6]!="0" || all.Checked);
         plates.Enabled=info!=null && !running;
         cap.Enabled=check.Enabled=all.Enabled=!running;
+        if(channels!=null)
+        {
+            separations.Enabled=coverage.Enabled=!running;
+            channels.Enabled=solo.Enabled=showAll.Enabled=!running && channels.Items.Count>0;
+        }
         if(dpi!=null)dpi.Enabled=!running;
         close.Text=running?"Отменить":"Закрыть";
         close.Enabled=true;
     }
 
+    readonly System.Windows.Forms.Timer reveal=new System.Windows.Forms.Timer{Interval=16};
+    int shownAt;
     void ReplaceImage(Image image)
     {
+        reveal.Stop();
+        if(image!=null && WorkspaceView.MotionAllowed())
+        {
+            shownAt=Environment.TickCount;
+            reveal.Start();
+        }
         var old=preview.Image;
         preview.Image=image;
         if(old!=null)old.Dispose();
@@ -174,6 +285,7 @@ internal sealed class InkDialog : PrintDialog
         message.Text=saving?"Сохраняю копию…":"Проверяю покрытие всех пикселей страницы…";
         try
         {
+            if(channelMode){await ReadChannels();return;}
             string item=source.Serialize(saving && all.Checked?-1:page);
             string threshold=Limit.ToString("0",CultureInfo.InvariantCulture);
             string density=dpi==null?"300":dpi.Value.ToString("0",CultureInfo.InvariantCulture);

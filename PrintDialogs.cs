@@ -21,19 +21,35 @@ internal class PrintDialog : Form
         Font=new Font(SystemFonts.MessageBoxFont.FontFamily,16,FontStyle.Regular,GraphicsUnit.Pixel);
         AutoScaleMode=AutoScaleMode.None;
         ClientSize=new Size(width,height);
+        HandleCreated+=(s,e)=>DialogGlass.SetFrame(this);
         Shown+=(s,e)=>{
             if(!WorkspaceView.MotionAllowed())return;
-            int initial=Top,start=Environment.TickCount;
+            int initial=Top,start=Environment.TickCount,last=initial+6;
             var animation=new Timer{Interval=16};
-            Top=initial+7;
+            Top=last;
             animation.Tick+=(sender,args)=>{
-                if(IsDisposed || !Visible) {animation.Dispose();return;}
+                if(IsDisposed || !Visible || Top!=last) {animation.Dispose();return;}
                 double t=Math.Min(1,unchecked(Environment.TickCount-start)/145d);
-                Top=initial+(int)Math.Round(7*Math.Pow(1-t,3));
+                Top=last=initial+(int)Math.Round(6*Math.Pow(1-t,3));
                 if(t>=1) animation.Dispose();
             };
             animation.Start();
         };
+    }
+    protected override void OnLoad(EventArgs e)
+    {
+        // Retain every action on small work areas, including a taskbar on top.
+        var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+        int w=Math.Max(1,area.Width-24),h=Math.Max(1,area.Height-58);
+        if(ClientSize.Width>w || ClientSize.Height>h)
+        {
+            AutoScroll=true;
+            AutoScrollMinSize=new Size(Math.Max(AutoScrollMinSize.Width,ClientSize.Width),Math.Max(AutoScrollMinSize.Height,ClientSize.Height));
+            ClientSize=new Size(Math.Min(ClientSize.Width,w),Math.Min(ClientSize.Height,h));
+            Left=Math.Max(area.Left,Math.Min(Left,area.Right-Width));
+            Top=Math.Max(area.Top,Math.Min(Top,area.Bottom-Height));
+        }
+        base.OnLoad(e);
     }
     protected Label Caption(string value,int x,int y,int width,bool bold=false)
     {
@@ -46,7 +62,7 @@ internal class PrintDialog : Form
     }
     protected Button ActionButton(string title,int x,int y,int width,DialogResult result)
     {
-        var button=new Button { Left=x,Top=y,Width=width,Height=41,FlatStyle=FlatStyle.Flat,
+        var button=new DialogAction { Left=x,Top=y,Width=width,Height=41,FlatStyle=FlatStyle.Flat,
             BackColor=WorkspaceView.Ink(result==DialogResult.OK?Primary:WorkspaceView.Raised),
             Text=title,ForeColor=Color.White,DialogResult=result,Cursor=Cursors.Hand };
         button.FlatAppearance.BorderSize=0;
@@ -101,7 +117,7 @@ internal sealed class ReviewDialog : PrintDialog
             Text=text.Replace("\r\n","\n").Replace("\n",Environment.NewLine),
             ReadOnly=true,Multiline=true,WordWrap=true,ScrollBars=TextHeight(text)+6>height?ScrollBars.Vertical:ScrollBars.None,
             BorderStyle=BorderStyle.None,ForeColor=WorkspaceView.Ink(ink),
-            BackColor=BackColor,TabStop=true};
+            BackColor=WorkspaceView.Ink(WorkspaceView.Panel),TabStop=true};
         Controls.Add(box);
         box.Select(0,0);
     }
@@ -112,6 +128,12 @@ internal sealed class ReviewDialog : PrintDialog
 internal sealed class LiveNumber : NumericUpDown
 {
     private bool typing;
+    protected override void OnKeyPress(KeyPressEventArgs e)
+    {
+        if(DecimalPlaces>0 && (e.KeyChar=='.' || e.KeyChar==','))
+            e.KeyChar=System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator[0];
+        base.OnKeyPress(e);
+    }
     protected override void UpdateEditText()
     {
         if(!typing) base.UpdateEditText();
@@ -149,6 +171,10 @@ internal sealed partial class SetupDialog : PrintDialog
     private readonly Dictionary<string,CheckBox> checks=new Dictionary<string,CheckBox>();
     private readonly Dictionary<string,ComboBox> lists=new Dictionary<string,ComboBox>();
     private readonly Timer timer=new Timer{Interval=55};
+    private readonly Timer revealTimer=new Timer{Interval=16};
+    private int revealStart;
+    private float reveal=1;
+    private bool revealed;
     private readonly Job sample;
     private readonly Processor processor;
     private readonly string section;
@@ -158,7 +184,7 @@ internal sealed partial class SetupDialog : PrintDialog
     private Label sheetHint;
     private decimal productWidth,productHeight;
     private Label size,cutHint,cutHint2,cutDetail,hemWidth,hemHeight,hemHint;
-    private Label fileSize,requestedSize,divisionSize;
+    private Label fileSize,requestedSize,divisionSize,axisHint;
     private TextBox partsList;
     private string exactW,exactH;
     private int revision;
@@ -196,7 +222,7 @@ internal sealed partial class SetupDialog : PrintDialog
                 if(sample.Paper==0 && sample.Current!=null) Shown+=(s,e)=>MeasureProduct();
                 fillSheet.Click+=(s,e)=>FitSheet();
                 top+=54;
-                Note("Для вылетов выберите SRA3 или SRA4. Края зеркальные.");
+                Note("Для зеркальных вылетов выберите SRA3 или SRA4.");
                 break;
             case "cutset":
                 Title("Линия реза и метки");
@@ -218,8 +244,7 @@ internal sealed partial class SetupDialog : PrintDialog
                 cutDetail=Caption("",22,top,547);
                 cutDetail.Height=58;
                 top+=75;
-                Note("В PDF чёрная линия сохраняется на отдельном слое.");
-                Note("Для угловых меток добавляется по 5 мм с каждой стороны.");
+                Note("Линия на отдельном слое PDF. Метки добавят по 5 мм.");
                 break;
             case "hem":
                 Title("Подгиб");
@@ -239,10 +264,9 @@ internal sealed partial class SetupDialog : PrintDialog
                 top+=78;
                 Field("hemT","Сверху, мм",22,0,1000);
                 Field("hemB","Снизу, мм",SecondColumn,0,1000);
-                hemHint=Caption("Снимите флажок, чтобы настроить каждую сторону отдельно.",22,top+14,547);
+                hemHint=Caption("Снимите флажок для отдельных значений.",22,top+14,547);
                 top+=76;
-                Note("Макет растягивается до размера с учётом подгиба.");
-                Note("Укажите 0 мм на сторонах, где подгиб не нужен.");
+                Note("Подгиб растягивает макет. Чтобы убрать его, укажите 0 мм.");
                 break;
             case "eye":
                 Title("Люверсы");
@@ -260,7 +284,6 @@ internal sealed partial class SetupDialog : PrintDialog
                 Field("offset","От края до центра, мм",22,3.3m,500);
                 top+=76;
                 Note("Шаг задаёт максимальное расстояние между центрами.");
-                Note("Метки можно перетащить мышью во вкладке «Макет».");
                 break;
             case "tiles":
                 Title("Деление на части");
@@ -274,6 +297,7 @@ internal sealed partial class SetupDialog : PrintDialog
                 Field("tileH","Высота части, мм",SecondColumn,10,5000);
                 Field("tileCols","Частей по ширине",22,1,2000,0);
                 Field("tileRows","Частей по высоте",SecondColumn,1,2000,0);
+                axisHint=Caption("",SecondColumn,top+23,258);
                 top+=78;
                 Field("overlap","Нахлёст на стыке, мм",22,0,500);
                 Caption("Жёлтая полоса — нахлёст",SecondColumn,top,266,true).ForeColor=Color.FromArgb(255,200,86);
@@ -298,8 +322,7 @@ internal sealed partial class SetupDialog : PrintDialog
                 top+=78;
                 rollWidthLabel=Caption("",22,top,550,true);
                 top+=34;
-                Note("Затемнённые края не печатаются. Размер PDF равен ширине");
-                Note("материала. При изменении полей позиции пересчитаются.");
+                Note("Края не печатаются. Изменение полей обновит раскладку.");
                 break;
             case "dpi":
                 Title("Проверка разрешения");
@@ -338,7 +361,13 @@ internal sealed partial class SetupDialog : PrintDialog
             timer.Tick+=(s,e)=>{timer.Stop();Preview();};
         }
 
-        FormClosed+=(s,e)=>{ready=false;timer.Dispose();if(proof!=null && proof.Image!=null)proof.Image.Dispose();};
+        revealTimer.Tick+=(s,e)=>{
+            float t=Math.Min(1,unchecked(Environment.TickCount-revealStart)/165f);
+            reveal=1-(1-t)*(1-t);
+            if(t>=1 || !Visible)EndReveal();
+            if(ready)proof.Invalidate();
+        };
+        FormClosed+=(s,e)=>{ready=false;timer.Dispose();revealTimer.Dispose();if(proof!=null && proof.Image!=null)proof.Image.Dispose();};
         CancelButton=ActionButton("Отмена",22,top,160,DialogResult.Cancel);
         AcceptButton=ActionButton("Применить",380,top,188,DialogResult.OK);
         ready=true;
@@ -369,34 +398,36 @@ internal sealed partial class SetupDialog : PrintDialog
     private void Title(string text)
     {
         Text=text;
-        Caption(text,20,top,548,true);
+        Caption(text,20,top,548,true).Font=new Font(Font.FontFamily,20,FontStyle.Bold,GraphicsUnit.Pixel);
         top+=44;
     }
     private void Note(string text) { Caption(text,20,top,556); top+=25; }
     private void Field(string key,string name,int x,decimal minimum,decimal maximum,int places=1)
     {
         var title=Caption(name,x,top,263);
-        var input=new LiveNumber { Left=x+149,Top=top+31,Width=110,Minimum=minimum,Maximum=maximum,
+        // A slider is useful when the operator can judge the change visually.
+        // Leave exact dimensions, counts and spacing as single editable fields.
+        bool rail=key=="stroke" || key=="inset" || key=="hemL" || key=="overlap";
+        var input=new LiveNumber { Left=x+(rail?149:0),Top=top+31,Width=rail?110:259,Minimum=minimum,Maximum=maximum,
             DecimalPlaces=places,Increment=places==2?.05m:1,Value=Math.Max(minimum,Math.Min(maximum,Result[key])),
-            BackColor=WorkspaceView.Ink(WorkspaceView.Raised),ForeColor=Color.White};
+            BackColor=WorkspaceView.Ink(WorkspaceView.Raised),ForeColor=Color.White,BorderStyle=BorderStyle.FixedSingle};
         Controls.Add(input);
         read[key]=()=>input.Value;
         numbers[key]=input;
         input.Enter+=(s,e)=>input.Select(0,input.Text.Length);
-        decimal limit=maximum;
-        if(key=="overlap"||key=="space")limit=100;
-        if(key=="rollL" || key=="rollR")limit=100;
-        if(key=="tileCols" || key=="tileRows")limit=20;
-        if(key=="stepX"||key=="stepY")limit=1000;
-        var slider=new ValueRail(input,limit,Primary,section=="cutset" || section=="hem"){Left=x,Top=top+30,Width=139,Height=29};
-        Controls.Add(slider);
-        fields[key]=new Control[]{title,slider,input};
+        fields[key]=new Control[]{title,input};
+        if(rail)
+        {
+            var slider=new ValueRail(input,maximum,Primary){Left=x,Top=top+30,Width=139,Height=29};
+            Controls.Add(slider);
+            fields[key]=new Control[]{title,input,slider};
+        }
         input.ValueChanged+=(s,e)=>Changed(key);
 
     }
     private void Check(string key,string name,int x,int shift=0)
     {
-        var check=new CheckBox { Text=name,Left=x,Top=top+shift,Width=264,Height=32,Checked=Result.On(key),
+        var check=new DialogCheck(Primary) { Text=name,Left=x,Top=top+shift,Width=264,Height=32,Checked=Result.On(key),
             ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand };
         Controls.Add(check);
         read[key]=()=>check.Checked?1:0;
@@ -497,6 +528,7 @@ internal sealed partial class SetupDialog : PrintDialog
     private void Changed(string key)
     {
         if(!ready || linking) return;
+        if(revealTimer.Enabled)EndReveal();
         if(section=="tiles" && UpdateSeamOverlay(key))return;
         linking=true;
         if(section=="hem")
@@ -506,6 +538,8 @@ internal sealed partial class SetupDialog : PrintDialog
             if(linked) foreach(var input in numbers.Values) input.Value=value;
             if(key=="" || key=="linked")
             {
+                fields["hemL"][2].Visible=linked;
+                numbers["hemL"].SetBounds(linked?171:22,numbers["hemL"].Top,linked?110:259,numbers["hemL"].Height);
                 fields["hemL"][0].Text=linked?"С каждой стороны, мм":"Слева, мм";
                 foreach(string side in new[]{"hemR","hemT","hemB"}) ShowField(side,!linked);
                 hemWidth.Visible=hemHeight.Visible=hemHint.Visible=linked;
@@ -545,10 +579,12 @@ internal sealed partial class SetupDialog : PrintDialog
             PrepareSeams(key);
             checks["separate"].Enabled=checks["tiles"].Checked;
             bool count=lists["byCount"].SelectedIndex==1;
-            ShowField("tileW",!count); ShowField("tileH",!count);
-            ShowField("tileCols",count); ShowField("tileRows",count);
-            numbers["tileW"].Enabled=numbers["tileCols"].Enabled=lists["axis"].SelectedIndex!=2;
-            numbers["tileH"].Enabled=numbers["tileRows"].Enabled=lists["axis"].SelectedIndex!=1;
+            int axis=lists["axis"].SelectedIndex;
+            ShowField("tileW",!count && axis!=2); ShowField("tileH",!count && axis!=1);
+            ShowField("tileCols",count && axis!=2); ShowField("tileRows",count && axis!=1);
+            axisHint.Visible=axis!=0;
+            axisHint.Left=axis==1?SecondColumn:22;
+            axisHint.Text=axis==1?"Высота без изменений":"Ширина без изменений";
             if(partsList!=null)
             {
                 ((Button)AcceptButton).Enabled=!checks["tiles"].Checked;
@@ -656,6 +692,8 @@ internal sealed partial class SetupDialog : PrintDialog
             else if(section=="hem" && hem!=null) size.Text+=string.Format("\nБез подгиба\n{0:0.##} × {1:0.##} мм",hem.W,hem.H);
             else if(tiles.Count>0)
                 size.Text+="\nЧастей  "+tiles.Count+"\n"+string.Join("\n",tiles.Select(t=>string.Format("{0:0.##} × {1:0.##} мм",t.W,t.H)).Distinct().Take(2));
+            if(hem!=null || eyes.Count>0 || (section=="cutset" && sample.Cut && Result["cutStyle"]!=2))
+                RevealMarks();
             proof.Invalidate();
         }
         catch(Exception ex)
@@ -670,6 +708,23 @@ internal sealed partial class SetupDialog : PrintDialog
         }
         finally{ busy=false;if(ready && n!=revision) timer.Start(); }
     }
+    // A single short fade for the first overlay. Geometry and hit testing
+    // are always exact. Adjustments skip the fade and never queue transitions.
+    private void RevealMarks()
+    {
+        if(revealed || !Visible)return;
+        revealed=true;
+        if(!WorkspaceView.MotionAllowed() || eyes.Count+tiles.Count+XJoins+YJoins>128)return;
+        reveal=0;
+        revealStart=Environment.TickCount;
+        revealTimer.Start();
+    }
+    private void EndReveal()
+    {
+        revealTimer.Stop();
+        reveal=1;
+        if(ready)proof.Invalidate();
+    }
     private void DrawMarks(object sender,PaintEventArgs e)
     {
         if(proof.Image==null || paperW<=0) return;
@@ -681,9 +736,10 @@ internal sealed partial class SetupDialog : PrintDialog
             return;
         }
         if(section=="rollcfg")WorkspaceView.DarkenMargins(e.Graphics,x,y,scale,paperH,Result);
+        int opacity=(int)(64+191*reveal);
         if(hem!=null)
         {
-            using(var line=new Pen(Color.White,1.3f))
+            using(var line=new Pen(Color.FromArgb(opacity,Color.White),1.3f))
             {
                 var frame=new RectangleF(x+hem.X*scale,y+hem.Y*scale,hem.W*scale,hem.H*scale);
                 e.Graphics.DrawRectangle(Pens.Black,frame.X,frame.Y,frame.Width,frame.Height);
@@ -695,11 +751,12 @@ internal sealed partial class SetupDialog : PrintDialog
         {
             // Keep the six-millimetre holes legible on a reduced proof.
             float radius=Math.Max(2,3*scale);
+            using(var highlight=new Pen(Color.FromArgb(opacity,Color.White)))
             foreach(var ring in eyes)
             {
                 float l=x+ring.X*scale-radius, t=y+ring.Y*scale-radius;
                 e.Graphics.DrawEllipse(Pens.Black,l-1,t-1,2*radius+2,2*radius+2);
-                e.Graphics.DrawEllipse(Pens.White,l,t,2*radius,2*radius);
+                e.Graphics.DrawEllipse(highlight,l,t,2*radius,2*radius);
             }
         }
         using(var line=new Pen(WorkspaceView.Ink(0xd54242),1.6f))
@@ -712,7 +769,7 @@ internal sealed partial class SetupDialog : PrintDialog
         {
             float inset=scale*((float)Result["inset"]+(Result.On("marks")?5:0));
             if(inset*2>=Math.Min(paperW,paperH)*scale)return;
-            using(var pen=new Pen(Color.Black,Math.Max(1f,(float)Result["stroke"]*scale)))
+            using(var pen=new Pen(Color.FromArgb(opacity,Color.Black),Math.Max(1f,(float)Result["stroke"]*scale)))
             {
                 if(Result["cutStyle"]==0)
                     pen.DashPattern=new[]{Math.Max(2.5f,(float)Result["dash"]*scale/pen.Width),Math.Max(1.6f,(float)Result["interval"]*scale/pen.Width)};
@@ -727,12 +784,10 @@ internal sealed class ValueRail : Control
     private readonly NumericUpDown input;
     private readonly decimal limit;
     private readonly Color tint;
-    private readonly bool fineScale;
-    internal ValueRail(NumericUpDown n,decimal max,int primary,bool fineScale)
+    internal ValueRail(NumericUpDown n,decimal max,int primary)
     {
         input=n;limit=max;
-        this.fineScale=fineScale;
-        tint=WorkspaceView.Ink(primary==0x890000?0xe36163:0xab92ff);
+        tint=DialogGlass.Tint(WorkspaceView.Ink(primary),Color.White,.45f);
         DoubleBuffered=true;Cursor=Cursors.Hand;TabStop=false;
         n.ValueChanged+=(s,e)=>Invalidate();
         n.EnabledChanged+=(s,e)=>{Enabled=n.Enabled;Invalidate();};
@@ -743,7 +798,7 @@ internal sealed class ValueRail : Control
         g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         int end=Width-9,mid=Height/2;
         float fraction=(float)((Math.Min(limit,input.Value)-input.Minimum)/(limit-input.Minimum));
-        if(fineScale) fraction=(float)Math.Pow(fraction,1.0/3);
+        fraction=(float)Math.Pow(fraction,1.0/3);
         float x=8+(end-8)*fraction;
         using(var pen=new Pen(WorkspaceView.Ink(0x555458),4))
         {
@@ -758,7 +813,7 @@ internal sealed class ValueRail : Control
     {
         var fraction=Math.Max(0,Math.Min(1,(x-8)/(decimal)(Width-17)));
         // Give fine adjustments more space at the low end of wide millimetre ranges.
-        if(fineScale) fraction=fraction*fraction*fraction;
+        fraction=fraction*fraction*fraction;
         var v=input.Minimum+fraction*(limit-input.Minimum);
         input.Value=Math.Round(v,input.DecimalPlaces);
     }

@@ -77,6 +77,7 @@ internal sealed partial class SetupDialog
     {
         int width=DivisionWidth()-614;
         proof.Width=width;proof.Height=308;
+        proof.MouseDown+=(s,e)=>{if(revealTimer.Enabled)EndReveal();};
         proof.MouseDown+=StartSeamDrag;
         proof.MouseMove+=MoveSeamDrag;
         proof.MouseUp+=(s,e)=>{if(e.Button==MouseButtons.Left)proof.Capture=false;};
@@ -175,7 +176,11 @@ internal sealed partial class SetupDialog
         partSizes.Visible=true;
         size.Text=proof.Width<390?"Частей   ·   "+rows.Length:"Готовые части   ·   "+rows.Length+" шт.";
         UpdateWidths();
-        if(seamIndex>=0)SelectSeam();
+        if(seamIndex>=0)
+        {
+            SelectSeam();
+            if(JoinWidth>0)RevealMarks();
+        }
         else
         {
             ((Button)AcceptButton).Enabled=true;
@@ -342,7 +347,7 @@ internal sealed partial class SetupDialog
         var state=g.Save();
         g.SetClip(f,CombineMode.Intersect);
         g.SmoothingMode=SmoothingMode.AntiAlias;
-        using(var stripe=new SolidBrush(Color.FromArgb(148,OverlapInk)))
+        using(var stripe=new SolidBrush(Color.FromArgb((int)(38+110*reveal),OverlapInk)))
         using(var shadow=new Pen(Color.FromArgb(170,0,0,0),3.6f))
         using(var edge=new Pen(Color.White,1.5f))
         using(var handle=new SolidBrush(Color.White))

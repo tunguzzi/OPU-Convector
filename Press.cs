@@ -11,10 +11,11 @@ using System.Collections.Generic;
 
 internal sealed partial class MainWindow
 {
-    private void OpenPress(bool book)
+    private readonly Dictionary<string,decimal> stackMemory=new Dictionary<string,decimal>();
+    private void OpenPress(bool book,bool stack=false)
     {
         if(State.Wide || State.Current==null || ui.Busy)return;
-        using(var form=new PressDialog(State,book,previewProcessor,ui.Primary,State.PressMemory[book?1:0]))
+        using(var form=new PressDialog(State,book,previewProcessor,ui.Primary,stack?stackMemory:State.PressMemory[book?1:0],stack))
         {
             if(form.ShowDialog(this)!=DialogResult.OK || form.Output==null)return;
             Save(null,false,form.Output);
@@ -27,7 +28,7 @@ internal sealed class PressDialog:PrintDialog
     internal Job Output;
     readonly Job job;
     readonly Processor worker;
-    readonly bool book;
+    readonly bool book,stack;
     readonly Dictionary<string,decimal> memory;
     readonly Dictionary<string,Func<decimal>> values=new Dictionary<string,Func<decimal>>();
     readonly Timer timer=new Timer{Interval=80};
@@ -38,7 +39,7 @@ internal sealed class PressDialog:PrintDialog
     Button previous,next,save;
     Label count,caption,note,line,issue;
     SheetProof proof;
-    bool ready,loading;
+    bool ready,loading,animateSheet=true;
     int revision,side,total;
     decimal Value(string key,decimal fallback){decimal n;return memory.TryGetValue(key,out n)?n:fallback;}
     ComboBox Choice(string key,string title,string[] items,int selected,int x,int y,int wide)
@@ -65,10 +66,10 @@ internal sealed class PressDialog:PrintDialog
         n.Enter+=(s,e)=>n.Select(0,n.Text.Length);
         return n;
     }
-    internal PressDialog(Job state,bool isBook,Processor processor,int color,Dictionary<string,decimal> last)
-        :base(isBook?"Спуск полос для брошюры":"Двусторонняя печать",1000,isBook?626:671,color)
+    internal PressDialog(Job state,bool isBook,Processor processor,int color,Dictionary<string,decimal> last,bool isStack=false)
+        :base(isBook?"Спуск полос для брошюры":isStack?"Печать стопками под резку":"Двусторонняя печать",1000,isBook?626:671,color)
     {
-        book=isBook;job=state.Copy();worker=processor;memory=last;
+        stack=isStack;book=isBook;job=state.Copy();worker=processor;memory=last;
         var area=Screen.FromPoint(Cursor.Position).WorkingArea;
         AutoScroll=true;AutoScrollMinSize=ClientSize;
         ClientSize=new Size(Math.Min(1000,area.Width-20),Math.Min(isBook?626:671,area.Height-58));
@@ -83,25 +84,36 @@ internal sealed class PressDialog:PrintDialog
         Choice("color","Цвет",Job.Colors,state.Color,252,185,214);
         if(book)
         {
-            Caption("Порядок страниц",22,270,440,true);
-            Caption("Выбранные страницы всех файлов по списку.",22,303,440);
-            Caption("Пустые страницы добавятся в конце книги.",22,333,440);
-            Caption("Сгиб по центру листа",22,389,440,true);
-            Caption("Печатайте развороты при масштабе 100%.",22,421,440);
-            Caption("Подсказка о перевороте появится под листом.",22,451,440);
+            Caption("Компенсация у сгиба",22,259,440,true);
+            Num("caliper","Толщина листа, мм",22,298,183,0,0,2,3).Increment=.01m;
+            Caption("0 — без компенсации",221,324,245);
+            Caption("Внутренние страницы сдвигаются к сгибу.",22,363,444);
+            Caption("Обрез — красный, сгиб — фиолетовый.",22,392,444);
+            Caption("Пустые страницы добавятся в конце книги.",22,421,444);
+            Caption("Печатайте развороты в масштабе 100%.",22,450,444);
         }
         else
         {
-            var labels=new List<string>();
-            foreach(var file in job.Files)foreach(int number in file.Pages)
+            if(stack)
             {
-                labels.Add((labels.Count+1)+"  ·  "+file.Name+"  /  "+(number+1));
-                pages.Add(file.WithPages(new[]{number}));
+                Caption("Печать в одну сторону",22,256,430,true);
+                Caption("До резки положите первый лист сверху.",22,290,445);
+                Caption("После резки соберите стопки слева направо.",22,320,445);
+                Caption("Идите сверху вниз, пропуская пустые места.",22,348,445);
             }
-            mode=Choice("pair","Порядок",new[]{"Выбрать пару","Попарно 1–2, 3–4…","Сначала все лица"},pages.Count>2 && pages.Count%2==0?1:0,22,250,219);
-            Choice("flip","Переворот",new[]{"По длинной стороне","По короткой стороне"},0,252,250,214);
-            front=Choice("front","Лицо",labels.ToArray(),0,22,315,219);
-            back=Choice("back","Оборот",labels.ToArray(),1,252,315,214);
+            else
+            {
+                var labels=new List<string>();
+                foreach(var file in job.Files)foreach(int number in file.Pages)
+                {
+                    labels.Add((labels.Count+1)+"  ·  "+file.Name+"  /  "+(number+1));
+                    pages.Add(file.WithPages(new[]{number}));
+                }
+                mode=Choice("pair","Порядок",new[]{"Выбрать пару","Попарно 1–2, 3–4…","Сначала все лица"},pages.Count>2 && pages.Count%2==0?1:0,22,250,219);
+                Choice("flip","Переворот",new[]{"По длинной стороне","По короткой стороне"},0,252,250,214);
+                front=Choice("front","Лицо",labels.ToArray(),0,22,315,219);
+                back=Choice("back","Оборот",labels.ToArray(),1,252,315,214);
+            }
             nx=Num("nx","Столбцы",22,380,98,2,1,50,0);
             ny=Num("ny","Ряды",130,380,94,3,1,50,0);
             gap=Num("gap","Зазор, мм",235,380,108,5,0,200,1);
@@ -111,9 +123,12 @@ internal sealed class PressDialog:PrintDialog
             values["marks"]=()=>marks.Checked?1:0;
             marks.CheckedChanged+=(s,e)=>UpdateProof("");
             ActionButton("Заполнить лист",252,453,214,DialogResult.None).Click+=(s,e)=>AutoGrid();
-            Num("backX","Оборот X, мм",22,504,137,0,-20,20,2).Increment=.1m;
-            Num("backY","Оборот Y, мм",172,504,137,0,-20,20,2).Increment=.1m;
-            view=Choice("view","Просмотр",new[]{"Переворот","Рядом","На просвет"},0,322,504,144);
+            if(!stack)
+            {
+                Num("backX","Оборот X, мм",22,504,137,0,-20,20,2).Increment=.1m;
+                Num("backY","Оборот Y, мм",172,504,137,0,-20,20,2).Increment=.1m;
+                view=Choice("view","Просмотр",new[]{"Переворот","Рядом","На просвет"},0,322,504,144);
+            }
         }
         proof=new SheetProof{Left=494,Top=55,Width=482,Height=356,BackColor=WorkspaceView.Ink(WorkspaceView.Low)};
         Controls.Add(proof);
@@ -127,10 +142,10 @@ internal sealed class PressDialog:PrintDialog
         next.Click+=(s,e)=>MovePage(1);
         save=ActionButton("К проверке",789,528,187,DialogResult.OK);
         AcceptButton=save;CancelButton=ActionButton("Закрыть",22,book?565:609,171,DialogResult.Cancel);
-        Caption("PDF   ·   Без потерь",789,578,188);
-        if(!book)
+        Caption("Экспорт в PDF",789,578,188);
+        Caption("Колесо — масштаб",495,578,275);
+        if(!book && !stack)
         {
-            Caption("Колесо — масштаб",495,578,275);
             Caption("Сдвиг в PDF    +X вправо, +Y вниз. Проверьте пробный лист.",220,615,750);
         }
         timer.Tick+=(s,e)=>{timer.Stop();ShowProof();};
@@ -148,7 +163,7 @@ internal sealed class PressDialog:PrintDialog
     int SH {get{return new[]{450,320,420,297}[sheet.SelectedIndex];}}
     int PaperW {get{return orient.SelectedIndex==0?SW:SH;}}
     int PaperH {get{return orient.SelectedIndex==0?SH:SW;}}
-    bool Both {get{return !book && view.SelectedIndex!=0;}}
+    bool Both {get{return !book && !stack && view.SelectedIndex!=0;}}
     void RefreshPair(bool turn)
     {
         int leaf=side/2;
@@ -162,7 +177,7 @@ internal sealed class PressDialog:PrintDialog
     {
         int target=side+direction*(Both?2:1);
         if(target<0 || target>=total || Output==null)return;
-        bool flip=!book && target/2==side/2;
+        bool flip=!book && !stack && target/2==side/2;
         side=target;
         if(flip)RefreshPair(true);
         else UpdateProof("page");
@@ -189,9 +204,11 @@ internal sealed class PressDialog:PrintDialog
             if(book){sheet.SelectedIndex=k==3?2:3;orient.SelectedIndex=1;}
         }
         if(key=="w" || key=="h") trim.SelectedIndex=0;
-        if(!book)front.Enabled=back.Enabled=mode.SelectedIndex==0;
+        if(!book && !stack)front.Enabled=back.Enabled=mode.SelectedIndex==0;
         ready=true;
-        if(key!="page" && key!="backX" && key!="backY")side=0;
+        // Keep the selected inner spread while tuning creep. The cover has zero shift.
+        if(key!="page" && key!="caliper" && key!="backX" && key!="backY")side=0;
+        animateSheet=key=="" || key=="page" || key=="nx" || key=="ny" || key=="trim" || key=="sheet" || key=="orient";
         save.Enabled=previous.Enabled=next.Enabled=false;
         Output=null;issue.Text="";caption.Text="Готовлю предпросмотр…";
         revision++;timer.Stop();if(!loading)timer.Start();
@@ -200,16 +217,17 @@ internal sealed class PressDialog:PrintDialog
     {
         var output=job.Copy();
         output.Format="PDF";output.Merge=true;
-        if(!book && mode.SelectedIndex==0)
+        if(!book && !stack && mode.SelectedIndex==0)
             output.Files=new List<Input>{pages[front.SelectedIndex],pages[back.SelectedIndex]};
         output.Selected=output.Page=0;
         int color=(int)values["color"]();
         output.PressOptions=string.Format(CultureInfo.InvariantCulture,
         "PDF,{0},{1},{2},{3},0,0,0,0;mode=grid;press={4};sheetW={5};sheetH={6};cols={7};rows={8};gap={9};bleed={10};marks={11};flip={12};pairMode={13};threshold={14}",
         color==0?"auto":Job.Colors[color],w.Value,h.Value,new[]{"fit","fill","stretch"}[(int)values["fit"]()],
-        book?"book":"duplex",PaperW,PaperH,book?2:nx.Value,book?1:ny.Value,book?0:gap.Value,book?0:bleed.Value,
-        !book && marks.Checked?1:0,book?1:values["flip"](),book?0:mode.SelectedIndex,output.Setup["dpiDigital"]);
-        if(!book)output.PressOptions+=string.Format(CultureInfo.InvariantCulture,
+        book?"book":stack?"stack":"duplex",PaperW,PaperH,book?2:nx.Value,book?1:ny.Value,book?0:gap.Value,book?0:bleed.Value,
+        !book && marks.Checked?1:0,book||stack?1:values["flip"](),book||stack?0:mode.SelectedIndex,output.Setup["dpiDigital"]);
+        if(book)output.PressOptions+=";caliper="+values["caliper"]().ToString(CultureInfo.InvariantCulture);
+        if(!book && !stack)output.PressOptions+=string.Format(CultureInfo.InvariantCulture,
             ";backX={0};backY={1}",values["backX"](),values["backY"]());
         return output;
     }
@@ -220,14 +238,22 @@ internal sealed class PressDialog:PrintDialog
         try
         {
             var output=Prepare();
-            var args=new[]{"preview",output.Options+";proofSide="+side+(book?"":";pairProof=1")}.Concat(output.Sources()).ToArray();
+            var args=new[]{"preview",output.Options+";proofSide="+side+(book||stack?"":";pairProof=1")}.Concat(output.Sources()).ToArray();
             var data=await Task.Run(()=>worker.Request(args));
             if(!ready || token!=revision)return;
-            proof.LoadSides(data[0],book?null:data[6],side%2);
-            total=int.Parse(data[1]);
+            proof.LoadSides(data[0],book||stack?null:data[6],side%2);
+            total=int.Parse(data[1]);side=Math.Min(total-1,side);
             caption.Text=data[2];line.Text=data[3];count.Text=data[4];note.Text=data[5];
             previous.Enabled=side>0;next.Enabled=side+1<total;
-            if(!book)RefreshPair(false);
+            if(!book && !stack)RefreshPair(false);
+            if(animateSheet)
+            {
+                if(book)proof.Unfold();
+                else if(stack || !Both)
+                    proof.RevealGrid((int)nx.Value,(int)ny.Value,
+                        (float)((w.Value+bleed.Value*2+gap.Value)/PaperW),
+                        (float)((h.Value+bleed.Value*2+gap.Value)/PaperH));
+            }
             Output=output;save.Enabled=true;
         }
         catch(Exception ex)
@@ -248,12 +274,16 @@ internal sealed class SheetProof:Control
     readonly Timer turn=new Timer{Interval=16};
     Bitmap translucency;
     bool vertical;
-    int side,mode,start;
+    enum Transition { Flip, Fold, Cells }
+    Transition effect;
+    int side,mode,start,duration;
+    int cols,rows;
+    float pitchX,pitchY;
     float zoom=1,shiftX,shiftY;
     internal SheetProof()
     {
         DoubleBuffered=true;
-        turn.Tick+=(s,e)=>{if(unchecked(Environment.TickCount-start)>=230)turn.Stop();Invalidate();};
+        turn.Tick+=(s,e)=>{if(unchecked(Environment.TickCount-start)>=duration)turn.Stop();Invalidate();};
     }
     static Bitmap Decode(string data)
     {
@@ -285,14 +315,26 @@ internal sealed class SheetProof:Control
         turn.Stop();
         if(layout!=mode) ResetView();
         vertical=leftRight;side=pos;mode=layout;
-        if(flip && WorkspaceView.MotionAllowed() && mode==0 && images[1]!=null && zoom==1)
-        {
-            start=Environment.TickCount;
-            turn.Start();
-        }
+        if(flip && images[1]!=null)Animate(Transition.Flip,220);
         Invalidate();
     }
-    void ResetView(){zoom=1;shiftX=shiftY=0;Invalidate();}
+    void Animate(Transition transition,int ms)
+    {
+        turn.Stop();
+        if(mode!=0 || zoom!=1 || !WorkspaceView.MotionAllowed())return;
+        effect=transition;
+        duration=ms;
+        start=Environment.TickCount;
+        turn.Start();
+    }
+    internal void Unfold(){Animate(Transition.Fold,240);}
+    internal void RevealGrid(int across,int down,float dx,float dy)
+    {
+        if(across*down<2)return;
+        cols=across;rows=down;pitchX=dx;pitchY=dy;
+        Animate(Transition.Cells,210);
+    }
+    void ResetView(){turn.Stop();zoom=1;shiftX=shiftY=0;Invalidate();}
     protected override void OnMouseEnter(EventArgs e)
     {
         base.OnMouseEnter(e);
@@ -305,6 +347,7 @@ internal sealed class SheetProof:Control
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         if(images[0]==null)return;
+        turn.Stop();
         float old=zoom;
         zoom=Math.Max(1f,Math.Min(6f,zoom*(float)Math.Pow(1.25,e.Delta/120d)));
         float factor=zoom/old;
@@ -342,14 +385,53 @@ internal sealed class SheetProof:Control
         {
             var image=mode==2?Overlay():mode==1?images[slot]:images[side];
             float w=image.Width*scale,h=image.Height*scale;
-            if(turn.Enabled)
+            float phase=turn.Enabled ? Math.Min(1f,unchecked(Environment.TickCount-start)/(float)duration) : 1f;
+            if(phase<1 && effect==Transition.Fold)
             {
-                double phase=Math.Min(1,unchecked(Environment.TickCount-start)/230d);
+                DrawFold(g,image,w,h,phase);
+                return;
+            }
+            if(phase<1 && effect==Transition.Flip)
+            {
                 float factor=(float)Math.Cos(phase*Math.PI);
                 if(factor>0)image=images[1-side];
                 if(vertical)w*=Math.Abs(factor);else h*=Math.Abs(factor);
             }
-            if(w>0 && h>0)g.DrawImage(image,new RectangleF((slot+.5f)*colWidth-w/2,(Height-h)/2,w,h));
+            var page=new RectangleF((slot+.5f)*colWidth-w/2,(Height-h)/2,w,h);
+            if(w>0 && h>0)g.DrawImage(image,page);
+            if(phase<1 && effect==Transition.Cells)RevealCells(g,page,phase);
+        }
+    }
+    void DrawFold(Graphics g,Bitmap image,float w,float h,float phase)
+    {
+        // The fold stays at the same x coordinate as the PDF spine.
+        float t=(1-phase)*(1-phase);
+        float cx=Width/2f,top=(Height-h)/2,half=w*(.5f-.085f*t),lift=h*.04f*t;
+        for(int i=0;i<2;i++)
+        {
+            float x=i==0?cx-half:cx;
+            float y=i==0?top+lift:top-lift;
+            PointF[] edges={new PointF(x,y),new PointF(x+half,i==0?top-lift:top+lift),new PointF(x,y+h)};
+            var part=new RectangleF(i*image.Width*.5f,0,image.Width*.5f,image.Height);
+            g.DrawImage(image,edges,part,GraphicsUnit.Pixel);
+        }
+    }
+    void RevealCells(Graphics g,RectangleF page,float phase)
+    {
+        // Reuse the composed preview. Large grids reveal by row to cap work
+        // per frame at 64 fills, regardless of the number of source pages.
+        int across=cols*rows>64?1:cols;
+        float dx=page.Width*pitchX*(cols/across),dy=page.Height*pitchY;
+        float left=page.X+(page.Width-dx*across)/2,top=page.Y+(page.Height-dy*rows)/2;
+        using(var veil=new SolidBrush(Color.White))
+        for(int i=0;i<across*rows;i++)
+        {
+            float delay=.54f*i/Math.Max(1,across*rows-1);
+            float remaining=Math.Min(1,1-(phase-delay)/.46f);
+            if(remaining<=0)continue;
+            veil.Color=Color.FromArgb((int)(220*remaining*remaining),Color.White);
+            var cell=new RectangleF(left+i%across*dx,top+i/across*dy,dx,dy);
+            g.FillRectangle(veil,RectangleF.Intersect(page,cell));
         }
     }
     protected override void Dispose(bool disposing)

@@ -84,63 +84,8 @@ internal sealed partial class WorkspaceView
         SizeIcon("swap",x+field+gap,y,button,h);
         SizeIcon("original",x+field+button+2*gap,y,button,h);
     }
-    private void LayerRow(string key,string name,string value,int y,bool hidden)
-    {
-        string id="view"+key;
-        Area(id,1088,y-18,35,36);
-        int color=Blend(hidden?Dim:Accent,Text,Light(id));
-        using(var pen=new Pen(Ink(color),1.6f))
-        {
-            g.DrawBezier(pen,1094,y,1100,y-10,1110,y-10,1116,y);
-            g.DrawBezier(pen,1094,y,1100,y+10,1110,y+10,1116,y);
-            g.DrawEllipse(pen,1102,y-3,6,6);
-        }
-        if(hidden)Line(color,2,1095,y-10,1115,y+10);
-        Label(name,1127,y,98,15,Quiet);
-        Area(key,1221,y-18,187,36);
-        Box(1221,y-18,187,36,Low,7,Blend(Edge,Accent,Light(key)));
-        Label(value,1229,y,155,15,Text);
-        Line(Quiet,1.5f,1387,y-5,1392,y,1387,y+5);
-    }
-    private void SizeSidebar()
-    {
-        string format=State.OutputFormat;
-        var c=State.Setup;
-        var hem=c["hemL"]+c["hemT"]+c["hemR"]+c["hemB"];
-        SideChoice("format","Формат",format,196,!State.PdfOnly);
-        DimensionRow(1091,248,317,37);
-        SideChoice("fit","Размещение",Job.Placement[State.Fit],314);
-        Line(Edge,1,1091,347,1406,347);
-        Label("Разметка",1091,371,145,18,Text,true);
-        Label("Видимость в окне",1230,371,180,13,Dim,false,true);
-        int style=(int)c["cutStyle"];
-        LayerRow("cutset","Рез",State.Cut?(style==2?"По контуру":style==1?"Сплошная":"Пунктирная"):
-            c.On("marks")?"Угловые метки":"Нет",413,HideCut);
-        bool equal=c["hemL"]==c["hemR"] && c["hemL"]==c["hemT"] && c["hemL"]==c["hemB"];
-        LayerRow("hem","Подгиб",hem==0?"Нет":equal?"По "+c["hemL"].ToString("0.##")+" мм":"По сторонам",458,HideHem);
-        LayerRow("eye","Люверсы",c.On("eyes")?"Ø 6 мм":"Нет",503,HideEye);
-        SideChoice("tiles","На части",State.Parts?"Нахлёст "+c["overlap"]+" мм":"Нет",548,!State.Roll);
-        Line(Edge,1,1091,579,1406,579);
-        Area("advanced",1089,582,322,37);
-        Label("Дополнительно",1091,601,205,16,Blend(Quiet,Accent,Light("advanced")),true);
-        int delta=Advanced?-3:3;
-        Line(Quiet,1.7f,1383,601-delta,1389,601+delta,1395,601-delta);
-        if(Advanced)
-        {
-            SideChoice("color","Цвет",format=="PNG"?"RGB":Job.Colors[State.Color],639,format!="PNG");
-            SideChoice("quality","Сжатие",format=="JPEG" && State.Quality==0?"Минимальное":Job.Compression[format=="PNG"?0:State.Quality],681,format!="PNG");
-        }
-        else
-        {
-            string model=format=="PNG"?"RGB":Job.Colors[State.Color];
-            string q=format=="JPEG" && State.Quality==0?"Минимальное":Job.Compression[format=="PNG"?0:State.Quality];
-            Label(model+"   ·   "+q,1091,633,317,14,Dim);
-            if(HideCut||HideHem||HideEye)Label("Часть разметки скрыта в окне",1091,675,319,14,Accent);
-            else if(State.Roll) Label("Деление доступно во вкладке «Макет»",1091,675,318,13,Dim);
-            else if(c.On("eyes"))Label("Метки можно перетаскивать мышью",1091,675,318,14,Dim);
-        }
-    }
 }
+
 internal sealed partial class MainWindow
 {
     private TextBox edit;

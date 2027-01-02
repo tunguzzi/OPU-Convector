@@ -75,12 +75,26 @@ internal static class MotionCheck
                 ui.PaperWidth=400;ui.PaperHeight=200;
                 ui.SourceKey="first";ui.NewPreview();Frames("file");
                 ui.State.Page=1;ui.SourceKey="second";ui.NewPreview();Frames("page");
+                ui.State.Files[0]=ui.State.Current.Rotated(ui.State.Page,90);
+                ui.NewPreview();Frames("rotate");
                 ui.State.Select(5); Frames("selection");
+                if(wide)
+                {
+                    ui.State.Roll=true;ui.SourceKey="roll";
+                    var key="p"+ui.State.Current.Id+"_0";
+                    ui.Targets.Add(new Target(key+",200,0,200,200,170"));
+                    ui.NewPreview();Frames("roll");
+                    ui.BeginArrange();
+                    ui.Targets=new System.Collections.Generic.List<Target>{new Target(key+",0,0,200,200,170")};
+                    ui.NewPreview();Frames("auto");
+                    if(ui.ActiveTarget.Dpi!=170 || ui.ActiveTarget.Bounds.Left>=ui.Board.Left+ui.Board.Width/2)
+                        throw new Exception("Stale roll position");
+                }
                 ui.Hover="tools";Frames("tools");
                 ui.Status="Сохранено  ·  7";Frames("success");
                 ui.CanCancel=ui.Busy=true;
                 ui.Fraction=0;Draw(false);Thread.Sleep(240);Draw(true);
-                if(!ui.Animating || ui.FrameInterval!=40)throw new Exception("Busy timer");
+                if(!ui.Animating || ui.FrameInterval!=40)throw new Exception("Busy timer "+ui.FrameInterval+" "+ui.FrameBounds);
                 ui.MotionEnabled=false;ui.Hover="save";
                 ui.FocusZoom(2f,PointF.Empty);Draw(false);
                 if(ui.Animating || ui.Zoom!=2)throw new Exception("Reduced motion failed");

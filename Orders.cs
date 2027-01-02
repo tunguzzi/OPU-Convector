@@ -130,6 +130,7 @@ internal sealed class WorkspaceOrder
                 case "nx":case "ny":Check(v>=1 && v<=50);break;
                 case "w":case "h":Check(v>=0 && v<=100000);break;
                 case "gap":case "bleed":case "margin":Check(v>=0 && v<=200);break;
+                case "caliper":Check(v>=0 && v<=2);break;
                 case "backX":case "backY":Check(v>=-20 && v<=20);break;
                 default:Check(false);break;
             }

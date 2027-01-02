@@ -11,8 +11,10 @@ internal sealed partial class WorkspaceView
     // One paint clock for the whole workspace. All motions settle and stop.
     [DllImport("user32.dll", EntryPoint="SystemParametersInfoW")]
     private static extern bool ReadAnimationFlag(uint action, uint param, out int enabled, uint flags);
+    internal static int MotionLevel=1;
     internal static bool MotionAllowed()
     {
+        if(MotionLevel==2)return false;
         if(Environment.OSVersion.Platform!=PlatformID.Win32NT)return true;
         const uint SPI_GETCLIENTAREAANIMATION=0x1042;
         int enabled;
@@ -72,7 +74,36 @@ internal sealed partial class WorkspaceView
     private int hoverAt, selectionAt;
     private bool entering=true, previousRoll, previousDrag;
     private bool previewIncoming;
-    private int previewFile,previewPage,pageDirection;
+    private Bitmap previous;
+    private int lastAngle,turnAngle;
+    private float oldRatio,newRatio;
+    private bool priorRoll,priorMode;
+    private void ForgetPrevious()
+    {
+        if(previous!=null)previous.Dispose();
+        previous=null;
+    }
+    private void PrepareTransition()
+    {
+        ForgetPrevious();
+        if(waitingForLayout && State.Roll && arrangeFrom!=null)arrangeTime=Environment.TickCount;
+        else arrangeFrom=null;
+        waitingForLayout=false;
+        oldRatio=newRatio;
+        newRatio=Preview.Width/(float)Preview.Height;
+        turnAngle=previewIncoming || State.Roll ? 0 : State.Angle-lastAngle;
+        if(Math.Abs(turnAngle)>180)turnAngle-=Math.Sign(turnAngle)*360;
+        lastAngle=State.Angle;
+        bool sameMode=priorMode==State.Wide && priorRoll==State.Roll;
+        priorMode=State.Wide;priorRoll=State.Roll;
+        if(!Still && sameMode && previewIncoming && proof!=null && Zoom<=1.35f)
+        {
+            previous=proof;
+            proof=null;
+        }
+        previewIncoming=previewIncoming || turnAngle!=0;
+        if(!sameMode)turnAngle=0;
+    }
     private int dragStart;
     private float progressShown;
 
@@ -97,7 +128,14 @@ internal sealed partial class WorkspaceView
             lastHeld=Held;
         }
         // Never keep a screenshot of a closed job.
-        if(Preview==null && proof!=null){proof.Dispose();proof=null;}
+        if(Preview==null && (PreviewMessage!="Подготовка…" || priorMode!=State.Wide || priorRoll!=State.Roll))
+        {
+            if(proof!=null)proof.Dispose();
+            proof=null;
+            ForgetPrevious();
+            lastPreviewKey=null;
+            arrangeFrom=null;
+        }
         if((!State.Roll || Targets.Count==0) && lastTargets!=null){rollItems.Clear();lastTargets=null;}
         if(Dragging && !previousDrag)dragStart=clock;
         previousDrag=Dragging;
@@ -151,7 +189,7 @@ internal sealed partial class WorkspaceView
         using(var brush=new Pen(Ink(Accent),3))
         {
             brush.StartCap=brush.EndCap=LineCap.Round;
-            int x=wide?32:39;
+            int x=1063;
             g.DrawLine(brush,x,railY-half,x,railY+half);
         }
     }
@@ -219,7 +257,7 @@ internal sealed partial class WorkspaceView
         float x0=x+travel*u-(forward?0:lead);
         float width=w+grow*u+lead;
         int edge=Blend(color,Accent,.4f*mid);
-        Box(x0,y,width,h,color,8,edge);
+        Box(x0,y,width,h,color,Math.Min(18,h/2),Blend(edge,Accent,.4f));
         if(mid>.01f)Sweep(x0,y,width,h,forward?u:1-u,42);
     }
 
@@ -245,9 +283,10 @@ internal sealed partial class WorkspaceView
     private void DrawProof(Action draw)
     {
         TickZoom();
+        arrangePhase=ArrangePhase();
         Rectangle area=Viewport;
         int w=(int)Math.Ceiling(area.Width*Scale),h=(int)Math.Ceiling(area.Height*Scale);
-        if(FastPaint || Zoom!=DesiredZoom || HeldObject!=null || PreviewMessage!=null ||
+        if(arrangePhase<1 || FastPaint || DrawerMoving || Zoom!=DesiredZoom || HeldObject!=null || PreviewMessage!=null ||
            w<=0 || h<=0 || (long)w*h>4000000)
         {
             proofDirty=true;
@@ -258,8 +297,7 @@ internal sealed partial class WorkspaceView
             return;
         }
 
-        bool wide=State.Wide;
-        int bg=wide?Low:Panel;
+
         if(proof==null || proof.Width!=w || proof.Height!=h)
         {
             if(proof!=null)proof.Dispose();
@@ -272,7 +310,7 @@ internal sealed partial class WorkspaceView
             var display=g;
             using(var target=Graphics.FromImage(proof))
             {
-                target.Clear(Ink(bg));
+                target.Clear(Color.Transparent);
                 target.SmoothingMode=SmoothingMode.AntiAlias;
                 target.InterpolationMode=InterpolationMode.HighQualityBilinear;
                 target.ScaleTransform(Scale,Scale);
@@ -292,20 +330,44 @@ internal sealed partial class WorkspaceView
         // changes only the presentation, never the roll coordinates.
         var state=g.Save();
         g.SetClip(area,CombineMode.Intersect);
-        float t=previewIncoming && Zoom<=1.35f ? Phase(previewTime,0,185) : 1;
-        float remainder=(1-t)*(1-t);
-        // Pages enter from the browsing direction. Interactive roll targets
-        // stay stationary so drag coordinates remain exact even on frame one.
-        float slide=wide?0:pageDirection*22*remainder;
-        float rise=wide || pageDirection!=0?0:8*remainder;
-        var origin=new[]{new PointF(area.Left+slide,area.Top+rise)};
+        var origin=new[]{new PointF(area.Left,area.Top)};
         using(var transform=g.Transform)transform.TransformPoints(origin);
         g.ResetTransform();
-        g.DrawImageUnscaled(proof,(int)Math.Round(origin[0].X),(int)Math.Round(origin[0].Y));
-        if(t<1)
-            using(var wash=new SolidBrush(Color.FromArgb((int)(184*remainder),Ink(bg))))
-                g.FillRectangle(wash,origin[0].X,origin[0].Y,w,h);
-        else previewIncoming=false;
+        int ox=(int)Math.Round(origin[0].X),oy=(int)Math.Round(origin[0].Y);
+        float t=previewIncoming && Zoom<=1.35f ? Phase(previewTime,0,turnAngle==0?165:250) : 1;
+        if(t>=1)
+        {
+            g.DrawImageUnscaled(proof,ox,oy);
+            previewIncoming=false;
+            ForgetPrevious();
+        }
+        else
+        {
+            float rest=(1-t)*(1-t);
+            if(previous!=null && turnAngle==0)
+                using(var fade=new ImageAttributes())
+                {
+                    fade.SetColorMatrix(new ColorMatrix {Matrix33=rest});
+                    g.DrawImage(previous,new Rectangle(ox,oy,previous.Width,previous.Height),0,0,
+                        previous.Width,previous.Height,GraphicsUnit.Pixel,fade);
+                }
+            g.TranslateTransform(ox+w/2f,oy+h/2f);
+            float scale=State.Roll?1:1-.017f*rest;
+            if(turnAngle!=0)
+            {
+                g.RotateTransform(-turnAngle*rest);
+                float from=oldRatio>0?Math.Min(w/oldRatio,h):h;
+                float to=newRatio>0?Math.Min(w/newRatio,h):h;
+                scale=1+rest*(from/(turnAngle%180==0?to:to*newRatio)-1);
+            }
+            int sw=Math.Max(1,(int)Math.Round(w*scale)),sh=Math.Max(1,(int)Math.Round(h*scale));
+            g.InterpolationMode=InterpolationMode.Bilinear;
+            using(var attr=new ImageAttributes())
+            {
+                attr.SetColorMatrix(new ColorMatrix {Matrix33=turnAngle==0?1-rest:1});
+                g.DrawImage(proof,new Rectangle(-sw/2,-sh/2,sw,sh),0,0,w,h,GraphicsUnit.Pixel,attr);
+            }
+        }
         g.Restore(state);
     }
 
@@ -357,21 +419,6 @@ internal sealed partial class WorkspaceView
         return (float)Math.Sin(t*Math.PI*2)*(1-t);
     }
 
-    private void RollTabs()
-    {
-        // A single carrier slides under both labels. Their input areas never move.
-        float t=Transition("rollTab",State.Roll,165);
-        Area("art",337,132,132,44);
-        Area("roll",478,132,125,44);
-        float a=Light("art"),b=Light("roll");
-        Box(337,132,266,44,Low,9,Edge);
-        if(!State.Roll && b>0)Box(478,133,124,42,Blend(Low,Raised,b),8);
-        if(State.Roll && a>0)Box(338,133,131,42,Blend(Low,Raised,a),8);
-        TabSlide(337,132,132,44,141,-7,t,State.Roll,Primary);
-        Label("Макет",337,154,132,17,Blend(White,Blend(Quiet,White,a),t),!State.Roll,true);
-        Label("Рулон",478,154,125,17,Blend(Blend(Quiet,White,b),White,t),State.Roll,true);
-    }
-
     private void RollHighlight(RectangleF r,bool moving)
     {
         if(r.Width<9 || r.Height<9)return;
@@ -415,10 +462,11 @@ internal sealed partial class WorkspaceView
         float t=age/930f;
         float alpha=Math.Min(1,Math.Min(t*10,(1-t)*5));
         float a=Math.Min(1,t*8),b=Math.Max(0,Math.Min(1,(t-.125f)*7));
-        float cx=x+width/2f,cy=y+22;
+        float cx=x+width/2f-69,cy=y+22;
         // The confirmation is visual only, the button can be clicked again.
         using(var fill=new SolidBrush(Color.FromArgb((int)(255*alpha),Ink(Primary))))
             g.FillRectangle(fill,x+6,y+5,width-12,34);
+        if(alpha>.45f)Label("Сохранено",x+37,y+22,width-37,16,White,true,true);
         using(var pen=new Pen(Color.FromArgb((int)(255*alpha),Color.White),2.6f))
         {
             pen.StartCap=pen.EndCap=LineCap.Round;

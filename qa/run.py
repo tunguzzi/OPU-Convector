@@ -6,7 +6,7 @@ import time
 
 root = Path(__file__).resolve().parent.parent
 suites = ['qa/' + name + '.py' for name in (
-    'batch', 'ink', 'mixed', 'office', 'photo', 'press', 'roll', 'studio', 'vector'
+    'batch', 'ink', 'mixed', 'office', 'photo', 'print95', 'preflight95', 'press', 'roll', 'studio', 'vector'
 )] + ['check931.py', 'qa_seams/check.py']
 failed = []
 for suite in suites:

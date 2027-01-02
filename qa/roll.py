@@ -20,6 +20,8 @@ with TemporaryDirectory() as td:
     assert '30' in p.report('estimate',[a,b],opt)[1]
     result=p.report('preview',[a,b],opt)
     assert [v.split(',')[0] for v in result[6:] if v.startswith('p')]==[f'p{q.place_key}' for q in sheet.pieces]
+    densities=[float(v.split(',')[5]) for v in result[6:] if v.startswith('p')]
+    assert all(abs(q.dpi-d)<.051 for q,d in zip(sheet.pieces,densities))
     e.export([a,b],opt,'merge',dest,False)
     r=PdfReader(dest)
     assert len(r.pages)==1 and len(r.pages[0]['/Resources']['/XObject'])==2
